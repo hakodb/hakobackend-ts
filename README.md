@@ -61,6 +61,21 @@ won't catch them):
   shapes resolve gateway-side per HTTP_CONTRACT §4. Single-underscore
   payloads store as plain data with no error.
 
+## Server-side embedding (text search)
+
+When the server is configured with `[embed]` (hakobackend.toml →
+external embed-srv), search by raw text instead of shipping vectors:
+
+```ts
+await client.vectorSearchText("notes", "emb", "quick brown fox", 10);
+await client.hybridSearchText("notes", "content", "quick fox", "emb", 10);
+```
+
+The server embeds once and dispatches through the usual vector lanes
+(400 when `[embed]` is unset, 502 when the embed service is down).
+The numeric `vectorSearch`/`hybridSearch` methods are unchanged for
+client-side embedders.
+
 ## Credentials (cookie-mode local auth)
 
 The local BFF (`register`/`login`/`refresh`/`me`) authenticates with
@@ -82,7 +97,7 @@ file uploads). Bearer-token flows are unaffected.
 | 0.1.x | core CRUD/queries/batch/tx/aggregates, WS realtime, local auth |
 | 0.2.x | + FieldValue/Timestamp sentinels, `?db=`, managed files, `POST /api/indexes`, pass-through hydration |
 | 0.3.x | + token bridge, watch engine, React entry (`@hakodb/backend/react`), archive (`relocateDocs`/`load`/`unload`/`unloaded`, `getField`), vector (`vectorIndexCreate`/`vectorSearch` KNN), doc `onSnapshot` overload |
-| 0.4.x | + full query parity (15 newer ops, `offset`, or/not/elemMatch, composite cursors), filtered/batch vector + readiness, graph predicates/simple-paths/analytics, bulk mutate, min/max/groupBy aggregates, `explain`, `?expand=`, index lifecycle + engine admin, auth completion (`refresh`, `credentials`, GitHub login URL) — pairs with hakobackend ≥ 0.12 |
+| 0.4.x | + full query parity (15 newer ops, `offset`, or/not/elemMatch, composite cursors), filtered/batch vector + readiness, graph predicates/simple-paths/analytics, bulk mutate, min/max/groupBy aggregates, `explain`, `?expand=`, index lifecycle + engine admin, auth completion (`refresh`, `credentials`, GitHub login URL); text search via server embedder (`vectorSearchText`/`hybridSearchText`, server `[embed]`) — pairs with hakobackend ≥ 0.12 |
 
 Timestamps stay ISO strings client-side (parseable); the old object-wrapper
 hydrator is gone — see `hydrate.test.ts` for the regression contract.
