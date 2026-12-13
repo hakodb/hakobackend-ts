@@ -59,6 +59,20 @@ won't catch them):
   shapes resolve gateway-side per HTTP_CONTRACT §4. Single-underscore
   payloads store as plain data with no error.
 
+## Credentials (cookie-mode local auth)
+
+The local BFF (`register`/`login`/`refresh`/`me`) authenticates with
+HttpOnly cookies. Same-origin deployments work by default
+(`credentials: "same-origin"`). For a **cross-origin** backend URL,
+construct the client with cookies included so they flow:
+
+```ts
+const client = new HakoBackendClient({ credentials: "include" });
+```
+
+The option applies to every REST call (including auth endpoints and
+file uploads). Bearer-token flows are unaffected.
+
 ## Support matrix
 
 | Lib | Backend features covered |

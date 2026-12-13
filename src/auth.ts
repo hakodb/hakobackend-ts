@@ -84,5 +84,7 @@ export function bindTokenSource(
     stopped = true;
     stopSource();
     restoreFetch?.();
+    // Doc promise kept (#24): identity does not outlive the binding.
+    client.setIdentity(null);
   };
 }

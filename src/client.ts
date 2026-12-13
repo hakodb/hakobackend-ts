@@ -360,8 +360,21 @@ export class HakoBackendClient {
    */
   defaultDatabase = 'default';
 
-  constructor() {
+  private readonly credentialsMode: RequestCredentials;
+
+  /**
+   * `credentials` rides every REST call (#24): "same-origin" (default,
+   * browser default) or "include" for cookie-mode local auth against a
+   * cross-origin backend URL. WS identity is unaffected (token frames).
+   */
+  constructor(opts?: { credentials?: RequestCredentials }) {
+    this.credentialsMode = opts?.credentials ?? 'same-origin';
     this.connection = new ConnectionManager();
+  }
+
+  /** Single fetch seam: applies the credentials mode to every call. */
+  private fetchAuth(input: RequestInfo | URL, init?: RequestInit) {
+    return fetch(input, { credentials: this.credentialsMode, ...(init ?? {}) });
   }
 
   /** Point this client at another database (default for later calls). */
@@ -435,7 +448,7 @@ export class HakoBackendClient {
     const url = this.apiUrl(baseUrl, queryObj.resolvedDb(this));
     url.searchParams.append('options', JSON.stringify(options));
 
-    const response = await fetch(url.toString(), {
+    const response = await this.fetchAuth(url.toString(), {
       headers: this.headers
     });
     if (!response.ok) {
@@ -461,7 +474,7 @@ export class HakoBackendClient {
 
   async getDoc<T = DocumentData>(docRef: DocumentReference<T>): Promise<DocumentSnapshot<T>> {
     const url = this.apiUrl(`/api/collections/${docRef.collectionName}/${docRef.id}`, this.dbOf(docRef));
-    const response = await fetch(url.toString(), {
+    const response = await this.fetchAuth(url.toString(), {
       headers: this.headers
     });
     if (response.status === 404) {
@@ -555,7 +568,7 @@ export class HakoBackendClient {
     const method = options.merge ? "PATCH" : "PUT";
     const url = this.apiUrl(`/api/collections/${docRef.collectionName}/${docRef.id}`, this.dbOf(docRef));
 
-    const response = await fetch(url.toString(), {
+    const response = await this.fetchAuth(url.toString(), {
       method,
       headers: this.headers,
       body: JSON.stringify(data)
@@ -566,7 +579,7 @@ export class HakoBackendClient {
   }
 
   async addDoc<T = DocumentData>(colRef: CollectionReference<T>, data: T) {
-    const response = await fetch(this.apiUrl(`/api/collections/${colRef.name}`, this.dbOf(colRef)).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/collections/${colRef.name}`, this.dbOf(colRef)).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify(data)
@@ -577,7 +590,7 @@ export class HakoBackendClient {
   }
 
   async updateDoc<T = DocumentData>(docRef: DocumentReference<T>, data: Partial<T>) {
-    const response = await fetch(this.apiUrl(`/api/collections/${docRef.collectionName}/${docRef.id}`, this.dbOf(docRef)).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/collections/${docRef.collectionName}/${docRef.id}`, this.dbOf(docRef)).toString(), {
       method: "PATCH",
       headers: this.headers,
       body: JSON.stringify(data)
@@ -592,7 +605,7 @@ export class HakoBackendClient {
     // ?mode=force (issue #63): legacy hard delete — skips the soft-delete
     // retention/restore window. Soft (tombstone) is the default.
     if (options?.force) url.searchParams.append('mode', 'force');
-    const response = await fetch(url.toString(), {
+    const response = await this.fetchAuth(url.toString(), {
       method: "DELETE",
       headers: this.headers
     });
@@ -602,7 +615,7 @@ export class HakoBackendClient {
   }
 
   async indexCreate(collectionName: string, indexName: string, fields: string[], db?: string) {
-    const response = await fetch(this.apiUrl('/api/indexes', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/indexes', db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ collection: collectionName, name: indexName, fields })
@@ -616,7 +629,7 @@ export class HakoBackendClient {
    * metric: 'cosine' (default) | 'l2'. dim 1..=4096.
    */
   async vectorIndexCreate(collectionName: string, field: string, dim: number, metric: 'cosine' | 'l2' = 'cosine', db?: string, binaryStage1 = false) {
-    const response = await fetch(this.apiUrl('/api/vector-index', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/vector-index', db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ collection: collectionName, field, dim, metric, binary_stage1: binaryStage1 })
@@ -631,7 +644,7 @@ export class HakoBackendClient {
    * since fetch bodies are JSON). Scores are exact metric distances.
    */
   async vectorSearch(collectionName: string, field: string, query: number[] | Float32Array, k = 10, metric: 'cosine' | 'l2' = 'cosine', db?: string): Promise<Array<{ id: string; score: number; doc: any }>> {
-    const response = await fetch(this.apiUrl(`/api/vector-search/${collectionName}`, db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/vector-search/${collectionName}`, db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ field, query: Array.from(query), k, metric })
@@ -644,7 +657,7 @@ export class HakoBackendClient {
    * Track a collection as a traversal target (reverse lookup + incoming BFS).
    */
   async traverseIndexCreate(collectionName: string, db?: string) {
-    const response = await fetch(this.apiUrl('/api/traverse-index', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/traverse-index', db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ collection: collectionName })
@@ -660,7 +673,7 @@ export class HakoBackendClient {
    * prop) switch to cost-ordered Dijkstra; hits carry cost.
    */
   async traverseSearch(collectionName: string, startId: string, direction: 'outgoing' | 'incoming' | 'both' = 'outgoing', edge: string | null = null, maxDepth = 10, k = 100, via: string | null = null, weight: string | null = null, db?: string): Promise<Array<{ collection: string; id: string; depth: number; cost?: number; doc: any }>> {
-    const response = await fetch(this.apiUrl(`/api/traverse-search/${collectionName}`, db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/traverse-search/${collectionName}`, db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ start_id: startId, direction, edge, max_depth: maxDepth, k, via, weight })
@@ -673,7 +686,7 @@ export class HakoBackendClient {
    * Register an edge collection (tracks it + `_from`/`_to` lookup).
    */
   async edgeIndexCreate(collectionName: string, db?: string) {
-    const response = await fetch(this.apiUrl('/api/edge-index', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/edge-index', db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ collection: collectionName })
@@ -688,7 +701,7 @@ export class HakoBackendClient {
    * default 60. Needs an FTS index + a vector index on the collection.
    */
   async hybridSearch(collectionName: string, textField: string, textQuery: string, vecField: string, query: number[] | Float32Array, k = 10, rrfK = 0, db?: string): Promise<Array<{ id: string; score: number; doc: any }>> {
-    const response = await fetch(this.apiUrl(`/api/hybrid-search/${collectionName}`, db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/hybrid-search/${collectionName}`, db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ text_field: textField, text_query: textQuery, vec_field: vecField, query: Array.from(query), k, rrf_k: rrfK })
@@ -703,7 +716,7 @@ export class HakoBackendClient {
    * default 0.85; top 0 = all nodes. Rows [{node, score}] score desc.
    */
   async graphPagerank(collectionName: string, seeds: string[] = [], opts: { direction?: 'outgoing' | 'incoming' | 'both'; edge?: string; via?: string; damping?: number; top?: number } = {}, db?: string): Promise<Array<{ node: string; score: number }>> {
-    const response = await fetch(this.apiUrl(`/api/graph-pagerank/${collectionName}`, db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/graph-pagerank/${collectionName}`, db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({
@@ -724,7 +737,7 @@ export class HakoBackendClient {
    * shape as a graph export). maxDepth = hop cap (default 10).
    */
   async subgraph(collectionName: string, seedId: string, opts: { direction?: 'outgoing' | 'incoming' | 'both'; edge?: string; via?: string; maxDepth?: number } = {}, db?: string): Promise<{ nodes: any[]; edges: any[] }> {
-    const response = await fetch(this.apiUrl(`/api/subgraph/${collectionName}`, db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/subgraph/${collectionName}`, db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({
@@ -745,7 +758,7 @@ export class HakoBackendClient {
    * Refusals (excluded sides, same-side) surface as thrown errors.
    */
   async relocateDocs(src: string, dst: string, ids: string[], db?: string): Promise<{ moved: string[]; missing: string[] }> {
-    const response = await fetch(this.apiUrl('/api/relocate', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/relocate', db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ src, dst, ids })
@@ -756,7 +769,7 @@ export class HakoBackendClient {
 
   /** Explicit load of one (usually lazy archive) collection. */
   async loadCollection(collectionName: string, db?: string) {
-    const response = await fetch(this.apiUrl('/api/collections/load', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/collections/load', db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ collection: collectionName })
@@ -767,7 +780,7 @@ export class HakoBackendClient {
 
   /** Explicit evict of one lazy collection (refuses non-lazy). */
   async unloadCollection(collectionName: string, db?: string) {
-    const response = await fetch(this.apiUrl('/api/collections/unload', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/collections/unload', db).toString(), {
       method: "POST",
       headers: this.headers,
       body: JSON.stringify({ collection: collectionName })
@@ -778,7 +791,7 @@ export class HakoBackendClient {
 
   /** Archive-group collections present but not loaded. */
   async unloadedCollections(db?: string): Promise<string[]> {
-    const response = await fetch(this.apiUrl('/api/collections/unloaded', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/collections/unloaded', db).toString(), {
       headers: this.headers
     });
     if (!response.ok) await throwForStatus(response, 'Failed to list unloaded collections');
@@ -793,7 +806,7 @@ export class HakoBackendClient {
    * matters). Dotted paths descend nested objects.
    */
   async getField<T = DocumentData>(docRef: DocumentReference<T>, fieldPath: string): Promise<any> {
-    const response = await fetch(this.apiUrl(`/api/collections/${docRef.collectionName}/${docRef.id}/${fieldPath}`, this.dbOf(docRef)).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/collections/${docRef.collectionName}/${docRef.id}/${fieldPath}`, this.dbOf(docRef)).toString(), {
       headers: this.headers
     });
     if (response.status === 404) {
@@ -817,7 +830,7 @@ export class HakoBackendClient {
         operations.push({ type: 'delete', collection: docRef.collectionName, id: docRef.id });
       },
       commit: async () => {
-        const response = await fetch(this.apiUrl('/api/batch', targetDb).toString(), {
+        const response = await this.fetchAuth(this.apiUrl('/api/batch', targetDb).toString(), {
           method: 'POST',
           headers: this.headers,
           body: JSON.stringify({ operations })
@@ -850,7 +863,7 @@ export class HakoBackendClient {
 
     const result = await updateFunction(transaction);
 
-    const response = await fetch(this.apiUrl('/api/transaction', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/transaction', db).toString(), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ operations })
@@ -876,7 +889,7 @@ export class HakoBackendClient {
     const queryObj = q instanceof CollectionReference ? new Query<T>(q) : q;
     const options = queryObj.buildOptions();
 
-    const response = await fetch(this.apiUrl(`/api/aggregate/${queryObj.colRef.name}`, db ?? queryObj.resolvedDb(this)).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/aggregate/${queryObj.colRef.name}`, db ?? queryObj.resolvedDb(this)).toString(), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ options, aggregations })
@@ -907,7 +920,7 @@ export class HakoBackendClient {
     const field = opts.field && opts.field !== 'file' ? `/${opts.field}` : '';
     const form = new FormData();
     form.append('file', file, opts.fileName ?? (file as File).name ?? 'upload');
-    const response = await fetch(this.apiUrl(`/api/files/${collection}/${id}${field}`, opts.db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/files/${collection}/${id}${field}`, opts.db).toString(), {
       method: 'POST',
       headers: this.authHeaders(),
       body: form,
@@ -923,7 +936,7 @@ export class HakoBackendClient {
   ): Promise<Array<{ id: string; file: FileMeta }>> {
     const form = new FormData();
     files.forEach((f, i) => form.append('file', f, opts.fileName?.(i) ?? (f as File).name ?? `upload-${i}`));
-    const response = await fetch(this.apiUrl(`/api/files/${collection}`, opts.db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/files/${collection}`, opts.db).toString(), {
       method: 'POST',
       headers: this.authHeaders(),
       body: form,
@@ -938,7 +951,7 @@ export class HakoBackendClient {
     opts: { field?: string; db?: string } = {},
   ): Promise<Blob> {
     const field = opts.field && opts.field !== 'file' ? `/${opts.field}` : '';
-    const response = await fetch(this.apiUrl(`/api/files/${collection}/${id}${field}`, opts.db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/files/${collection}/${id}${field}`, opts.db).toString(), {
       headers: this.authHeaders(),
     });
     if (!response.ok) await throwForStatus(response, `Failed to download file ${collection}/${id}`);
@@ -951,7 +964,7 @@ export class HakoBackendClient {
     opts: { field?: string; db?: string } = {},
   ): Promise<{ ok: boolean }> {
     const field = opts.field && opts.field !== 'file' ? `/${opts.field}` : '';
-    const response = await fetch(this.apiUrl(`/api/files/${collection}/${id}${field}`, opts.db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/files/${collection}/${id}${field}`, opts.db).toString(), {
       method: 'DELETE',
       headers: this.authHeaders(),
     });
@@ -969,7 +982,7 @@ export class HakoBackendClient {
     const field = opts.field && opts.field !== 'file' ? `/${opts.field}` : '';
     const url = this.apiUrl(`/api/files/${collection}/${id}${field}`, opts.db);
     url.searchParams.append('sign', String(expSecs));
-    const response = await fetch(url.toString(), { headers: this.authHeaders() });
+    const response = await this.fetchAuth(url.toString(), { headers: this.authHeaders() });
     if (!response.ok) await throwForStatus(response, `Failed to sign file ${collection}/${id}`);
     return response.json();
   }
@@ -984,7 +997,7 @@ export class HakoBackendClient {
   }
 
   async listCollections(db?: string): Promise<string[]> {
-    const response = await fetch(this.apiUrl('/api/collections', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/collections', db).toString(), {
       headers: this.headers
     });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch collections');
@@ -992,7 +1005,7 @@ export class HakoBackendClient {
   }
 
   async createCollection(name: string, db?: string): Promise<{ success: boolean }> {
-    const response = await fetch(this.apiUrl('/api/collections', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/collections', db).toString(), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ name })
@@ -1002,7 +1015,7 @@ export class HakoBackendClient {
   }
 
   async getSystemInfo(): Promise<{ status: string; type: string }> {
-    const response = await fetch(new URL('/api/health', BACKEND_URL).toString());
+    const response = await this.fetchAuth(new URL('/api/health', BACKEND_URL).toString());
     if (!response.ok) await throwForStatus(response, 'Failed to fetch system info');
     const body = await response.json();
     // hakobackend reports `{status, db}`; legacy callers read `.type`.
@@ -1012,7 +1025,7 @@ export class HakoBackendClient {
   // --- Local auth (BFF cookies + bearer-capable responses) ---
 
   async register(id: string, password: string, extra?: Record<string, any>) {
-    const response = await fetch(new URL('/api/auth/register', BACKEND_URL).toString(), {
+    const response = await this.fetchAuth(new URL('/api/auth/register', BACKEND_URL).toString(), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ id, password, ...(extra || {}) })
@@ -1022,7 +1035,7 @@ export class HakoBackendClient {
   }
 
   async login(id: string, password: string) {
-    const response = await fetch(new URL('/api/auth/login', BACKEND_URL).toString(), {
+    const response = await this.fetchAuth(new URL('/api/auth/login', BACKEND_URL).toString(), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ id, password })
@@ -1032,7 +1045,7 @@ export class HakoBackendClient {
   }
 
   async logout() {
-    const response = await fetch(new URL('/api/auth/logout', BACKEND_URL).toString(), {
+    const response = await this.fetchAuth(new URL('/api/auth/logout', BACKEND_URL).toString(), {
       method: 'POST',
       headers: this.headers
     });
@@ -1041,7 +1054,7 @@ export class HakoBackendClient {
   }
 
   async me() {
-    const response = await fetch(new URL('/api/auth/me', BACKEND_URL).toString(), {
+    const response = await this.fetchAuth(new URL('/api/auth/me', BACKEND_URL).toString(), {
       headers: this.headers
     });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch profile');
@@ -1055,7 +1068,7 @@ export class HakoBackendClient {
   async restoreAvailable(collection?: string, db?: string): Promise<RestoreRecord[]> {
     const url = this.apiUrl('/api/admin/restore-available', db);
     if (collection) url.searchParams.append('collection', collection);
-    const response = await fetch(url.toString(), { headers: this.headers });
+    const response = await this.fetchAuth(url.toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to list restorable documents');
     return response.json();
   }
@@ -1065,7 +1078,7 @@ export class HakoBackendClient {
   async deleteQueue(collection?: string, db?: string): Promise<RestoreRecord[]> {
     const url = this.apiUrl('/api/admin/delete-queue', db);
     if (collection) url.searchParams.append('collection', collection);
-    const response = await fetch(url.toString(), { headers: this.headers });
+    const response = await this.fetchAuth(url.toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to list the delete queue');
     return response.json();
   }
@@ -1073,7 +1086,7 @@ export class HakoBackendClient {
   /** Undo a soft delete (409 when a policy cancel-rule rejects it,
    * 404 when no retention record exists). Returns the live doc. */
   async restoreDoc(collection: string, id: string, db?: string): Promise<DocumentData> {
-    const response = await fetch(this.apiUrl('/api/admin/restore', db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/restore', db).toString(), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ collection, id })
@@ -1085,7 +1098,7 @@ export class HakoBackendClient {
   /** Run one sweeper pass now: purge tombstones past their window.
    * Returns the purged record count. */
   async sweepNow(): Promise<{ purged: number }> {
-    const response = await fetch(this.apiUrl('/api/admin/sweep').toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/sweep').toString(), {
       method: 'POST',
       headers: this.headers
     });
@@ -1095,7 +1108,7 @@ export class HakoBackendClient {
 
   /** Effective config snapshot (paths, public config, secret presence). */
   async adminConfig(): Promise<any> {
-    const response = await fetch(this.apiUrl('/api/admin/config').toString(), { headers: this.headers });
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/config').toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch admin config');
     return response.json();
   }
@@ -1103,7 +1116,7 @@ export class HakoBackendClient {
   /** Read one `__backend` config section (`policy` | `aliases` |
    * `service`): 404 when not set. Values are audited server-side. */
   async getBackendSection(section: 'policy' | 'aliases' | 'service', db?: string): Promise<DocumentData | null> {
-    const response = await fetch(this.apiUrl(`/api/admin/backend/${section}`, db).toString(), { headers: this.headers });
+    const response = await this.fetchAuth(this.apiUrl(`/api/admin/backend/${section}`, db).toString(), { headers: this.headers });
     if (response.status === 404) return null;
     if (!response.ok) await throwForStatus(response, `Failed to read __backend/${section}`);
     return response.json();
@@ -1113,7 +1126,7 @@ export class HakoBackendClient {
    * policy: `{ toml }`; aliases: `{ decl: [...] }`; service: `{ keys }`.
    * Apply afterwards with reload(). */
   async putBackendSection(section: 'policy' | 'aliases' | 'service', doc: DocumentData, db?: string) {
-    const response = await fetch(this.apiUrl(`/api/admin/backend/${section}`, db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/admin/backend/${section}`, db).toString(), {
       method: 'PUT',
       headers: this.headers,
       body: JSON.stringify(doc)
@@ -1125,7 +1138,7 @@ export class HakoBackendClient {
   /** Roll back one `__backend` config section: the next reload falls back
    * to the config file's value for that section. */
   async deleteBackendSection(section: 'policy' | 'aliases' | 'service', db?: string) {
-    const response = await fetch(this.apiUrl(`/api/admin/backend/${section}`, db).toString(), {
+    const response = await this.fetchAuth(this.apiUrl(`/api/admin/backend/${section}`, db).toString(), {
       method: 'DELETE',
       headers: this.headers
     });
@@ -1136,7 +1149,7 @@ export class HakoBackendClient {
   /** Hot-reload: applies `__backend` sections over the config file.
    * Failure = 400 with the old config fully retained. */
   async reload(): Promise<{ success: boolean }> {
-    const response = await fetch(this.apiUrl('/api/admin/reload').toString(), {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/reload').toString(), {
       method: 'POST',
       headers: this.headers
     });
