@@ -11,9 +11,11 @@ npm i @hakodb/backend
 ```
 
 ```ts
-import { hakobackend, collection, doc, getDocs } from "@hakodb/backend";
+import { HakoBackendClient } from "@hakodb/backend";
 
-const snap = await getDocs(collection(hakobackend as any, "users"));
+const client = new HakoBackendClient();
+const snap = await client.getDocs(client.collection("users"));
+for (const d of snap.docs) console.log(d.id, d.data());
 ```
 
 Set `VITE_BACKEND_URL` (Vite) or `NEXT_PUBLIC_BACKEND_URL` (Next.js).
