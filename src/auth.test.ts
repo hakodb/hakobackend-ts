@@ -75,6 +75,33 @@ describe('bindTokenSource', () => {
     }
   });
 
+  it('clears identity on unbind (#24)', async () => {
+    const client = new HakoBackendClient();
+    try {
+      const src = source('tok-123');
+      const seen: Array<any> = [];
+      const realFetch = window.fetch;
+      window.fetch = (async (_input: any, init?: any) => {
+        seen.push(init);
+        return { ok: true, json: async () => [] } as any;
+      }) as any;
+      try {
+        const unbind = bindTokenSource(client, src, { interceptFetch: false });
+        src.emit();
+        await new Promise((r) => setTimeout(r, 0));
+        await client.listCollections();
+        expect(new Headers(seen[0]?.headers).get('Authorization')).toBe('Bearer tok-123');
+        unbind();
+        await client.listCollections();
+        expect(new Headers(seen[1]?.headers).get('Authorization')).toBeNull();
+      } finally {
+        window.fetch = realFetch;
+      }
+    } finally {
+      client.dispose();
+    }
+  });
+
   it('is inert without window (SSR import safety)', async () => {
     const client = new HakoBackendClient();
     try {
