@@ -10,4 +10,4 @@ export {
   serverTimestamp,
 } from "./fieldvalue";
 export { bindTokenSource, type BindOptions, type TokenSource } from "./auth";
-export { compareDocs, findInsertionIndex } from "./watch";
+export { compareDocs, findInsertionIndex, watchSnapshot, type SnapshotHost } from "./watch";
