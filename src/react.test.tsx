@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+
+afterEach(() => cleanup());
 import { HakoBackendClient } from './client';
 import { HakoProvider, useCollection, useDoc } from './react';
 import type { QuerySnapshot } from './client';
