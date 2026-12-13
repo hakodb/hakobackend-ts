@@ -753,13 +753,35 @@ export class HakoBackendClient {
     return response.json();
   }
 
-  async indexCreate(collectionName: string, indexName: string, fields: string[], db?: string) {
+  async indexCreate(collectionName: string, indexName: string, fields: string[], db?: string, opts?: { kind?: 'simple' | 'composite' | 'fts'; unique?: boolean }) {
     const response = await this.fetchAuth(this.apiUrl('/api/indexes', db).toString(), {
       method: "POST",
       headers: this.headers,
-      body: JSON.stringify({ collection: collectionName, name: indexName, fields })
+      body: JSON.stringify({ collection: collectionName, name: indexName, fields, ...(opts?.kind ? { kind: opts.kind } : {}), ...(opts?.unique ? { unique: true } : {}) })
     });
     if (!response.ok) await throwForStatus(response, `Failed to create index ${indexName} on ${collectionName}`);
+    return response.json();
+  }
+
+  /** List indexes on a collection (all kinds: simple/composite/fts/vector/traverse). */
+  async listIndexes(collectionName: string, db?: string): Promise<any[]> {
+    const url = this.apiUrl('/api/indexes', db);
+    url.searchParams.set('collection', collectionName);
+    const response = await this.fetchAuth(url.toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, `Failed to list indexes on ${collectionName}`);
+    return response.json();
+  }
+
+  /** Drop an index by its listed name. */
+  async dropIndex(collectionName: string, name: string, db?: string) {
+    const url = this.apiUrl('/api/indexes', db);
+    url.searchParams.set('collection', collectionName);
+    url.searchParams.set('name', name);
+    const response = await this.fetchAuth(url.toString(), {
+      method: 'DELETE',
+      headers: this.headers
+    });
+    if (!response.ok) await throwForStatus(response, `Failed to drop index ${name} on ${collectionName}`);
     return response.json();
   }
 
@@ -1306,6 +1328,115 @@ export class HakoBackendClient {
   }
 
   /** Effective config snapshot (paths, public config, secret presence). */
+  /** Engine-wide stats map (driver-specific keys). Admin-gated server-side. */
+  async engineStats(db?: string): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/engine/stats', db).toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, 'Failed to fetch engine stats');
+    return response.json();
+  }
+
+  /** Resolved engine configuration (driver-specific shape). */
+  async effectiveConfig(db?: string): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/engine/effective-config', db).toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, 'Failed to fetch effective config');
+    return response.json();
+  }
+
+  /** Are all indexes built/searchable on this driver? */
+  async indexesReady(db?: string): Promise<{ ready: boolean }> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/engine/indexes-ready', db).toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, 'Failed to fetch indexes readiness');
+    return response.json();
+  }
+
+  /** Per-collection size/accounting snapshot. */
+  async collectionStats(collectionName: string, db?: string): Promise<any> {
+    const url = this.apiUrl('/api/admin/collection-stats', db);
+    url.searchParams.set('collection', collectionName);
+    const response = await this.fetchAuth(url.toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, `Failed collection stats for ${collectionName}`);
+    return response.json();
+  }
+
+  /** Drop a collection entirely (admin). Returns the engine report. */
+  async dropCollection(collectionName: string, db?: string): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/collection/drop', db).toString(), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ collection: collectionName })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed to drop collection ${collectionName}`);
+    return response.json();
+  }
+
+  /** Rename a collection (admin). Returns {moved}. */
+  async renameCollection(collectionName: string, newName: string, db?: string): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/collection/rename', db).toString(), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ collection: collectionName, new: newName })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed to rename collection ${collectionName}`);
+    return response.json();
+  }
+
+  /** Reset a collection: purge its tombstones (admin). Returns {purged}. */
+  async resetCollection(collectionName: string, db?: string): Promise<{ purged: number }> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/collection/reset', db).toString(), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ collection: collectionName })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed to reset collection ${collectionName}`);
+    return response.json();
+  }
+
+  /**
+   * Backup the whole engine database to a server-side path (admin).
+   * `dest` must sit OUTSIDE the data dir (backup copies the root tree).
+   */
+  async backup(dest: string, db?: string): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/backup', db).toString(), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ dest })
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to run backup');
+    return response.json();
+  }
+
+  /** Compact engine storage (whole engine, or one collection). */
+  async compact(collectionName?: string, db?: string): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/compact', db).toString(), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify(collectionName ? { collection: collectionName } : {})
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to compact');
+    return response.json();
+  }
+
+  /** Vacuum one collection (admin). */
+  async vacuum(collectionName: string, db?: string): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/vacuum', db).toString(), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ collection: collectionName })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed to vacuum ${collectionName}`);
+    return response.json();
+  }
+
+  /** Flush engine buffers to disk (admin). */
+  async flush(db?: string): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/flush', db).toString(), {
+      method: 'POST',
+      headers: this.headers
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to flush');
+    return response.json();
+  }
+
   async adminConfig(): Promise<any> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/config').toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch admin config');
