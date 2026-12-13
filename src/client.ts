@@ -491,6 +491,12 @@ export class HakoBackendClient {
     return buildApiUrl(BACKEND_URL || 'http://localhost', path, name);
   }
 
+  /** Absolute URL for non-`?db=` endpoints (auth/health): same localhost
+   * fallback as apiUrl so an unset backend URL never throws Invalid URL. */
+  private baseUrl(path: string): string {
+    return new URL(path, BACKEND_URL || 'http://localhost').toString();
+  }
+
   /** Effective db: explicit override ?? reference db ?? client default. */
   private dbOf(ref?: { db?: string }, override?: string): string {
     return override ?? ref?.db ?? this.defaultDatabase;
@@ -1236,7 +1242,7 @@ export class HakoBackendClient {
   }
 
   async getSystemInfo(): Promise<{ status: string; type: string }> {
-    const response = await this.fetchAuth(new URL('/api/health', BACKEND_URL).toString());
+    const response = await this.fetchAuth(this.baseUrl('/api/health'));
     if (!response.ok) await throwForStatus(response, 'Failed to fetch system info');
     const body = await response.json();
     // hakobackend reports `{status, db}`; legacy callers read `.type`.
@@ -1246,7 +1252,7 @@ export class HakoBackendClient {
   // --- Local auth (BFF cookies + bearer-capable responses) ---
 
   async register(id: string, password: string, extra?: Record<string, any>) {
-    const response = await this.fetchAuth(new URL('/api/auth/register', BACKEND_URL).toString(), {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/register'), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ id, password, ...(extra || {}) })
@@ -1256,7 +1262,7 @@ export class HakoBackendClient {
   }
 
   async login(id: string, password: string) {
-    const response = await this.fetchAuth(new URL('/api/auth/login', BACKEND_URL).toString(), {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/login'), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ id, password })
@@ -1266,7 +1272,7 @@ export class HakoBackendClient {
   }
 
   async logout() {
-    const response = await this.fetchAuth(new URL('/api/auth/logout', BACKEND_URL).toString(), {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/logout'), {
       method: 'POST',
       headers: this.headers
     });
@@ -1274,8 +1280,33 @@ export class HakoBackendClient {
     return response.json();
   }
 
+  /**
+   * Rotate the refresh token (#24): cookie-mode by default; pass a
+   * stored refresh token for token-response deployments (server knob).
+   * Returns the issuance JSON — wiring the new access token into
+   * setIdentity (or your TokenSource) stays the app's job.
+   */
+  async refresh(refreshToken?: string) {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/refresh'), {
+      method: 'POST',
+      headers: this.headers,
+      ...(refreshToken ? { body: JSON.stringify({ refresh_token: refreshToken }) } : {})
+    });
+    if (!response.ok) await throwForStatus(response, 'Refresh failed');
+    return response.json();
+  }
+
+  /**
+   * GitHub OAuth entry URL (#24): navigate the browser here; the server
+   * runs PKCE + state and lands back with a local session cookie
+   * (credentials: 'include' / same-origin applies to later calls).
+   */
+  githubLoginUrl(): string {
+    return this.baseUrl('/api/auth/github/login');
+  }
+
   async me() {
-    const response = await this.fetchAuth(new URL('/api/auth/me', BACKEND_URL).toString(), {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/me'), {
       headers: this.headers
     });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch profile');
