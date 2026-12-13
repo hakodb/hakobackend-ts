@@ -69,6 +69,44 @@ describe('vector parity (#21)', () => {
     }
   });
 
+  it('vectorSearchText posts text (filters/max_distance only when set)', async () => {
+    const client = new HakoBackendClient();
+    try {
+      const calls = stubFetch([{ id: 'b', score: 0.1, doc: {} }]);
+      const hits = await client.vectorSearchText('pts', 'emb', 'brown fox', 5, 'cosine', undefined, {
+        filters: { filters: [{ field: 'cat', op: '==', value: 'x' }], fields: [], orderBy: [] },
+        maxDistance: 0.5,
+      });
+      expect(hits[0].id).toBe('b');
+      expect(calls[0].url).toContain('/api/vector-search-text/pts');
+      const body = JSON.parse(calls[0].init.body);
+      expect(body).toMatchObject({ field: 'emb', text: 'brown fox', k: 5, metric: 'cosine', max_distance: 0.5 });
+      expect(body.filters.filters).toEqual([{ field: 'cat', op: '==', value: 'x' }]);
+      await client.vectorSearchText('pts', 'emb', 'brown fox');
+      const plain = JSON.parse(calls[1].init.body);
+      expect(plain).not.toHaveProperty('filters');
+      expect(plain).not.toHaveProperty('max_distance');
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it('hybridSearchText posts text_field/text/vec_field (+filters)', async () => {
+    const client = new HakoBackendClient();
+    try {
+      const calls = stubFetch([]);
+      await client.hybridSearchText('pts', 'body', 'quick fox', 'emb', 10, 60, undefined, {
+        filters: { filters: [{ field: 'cat', op: '==', value: 'x' }], fields: [], orderBy: [] },
+      });
+      expect(calls[0].url).toContain('/api/hybrid-search-text/pts');
+      const body = JSON.parse(calls[0].init.body);
+      expect(body).toMatchObject({ text_field: 'body', text: 'quick fox', vec_field: 'emb', k: 10, rrf_k: 60 });
+      expect(body.filters.filters).toEqual([{ field: 'cat', op: '==', value: 'x' }]);
+    } finally {
+      client.dispose();
+    }
+  });
+
   it('vectorSearchBatch + vectorIndexReady hit their endpoints', async () => {
     const client = new HakoBackendClient();
     try {

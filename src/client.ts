@@ -922,6 +922,37 @@ export class HakoBackendClient {
   }
 
   /**
+   * Text vector search (#36): the server embeds `text` via its configured
+   * embed-srv ([embed] in hakobackend.toml) — no vector plumbing on the
+   * client. 400 when the server has no [embed] configured; 502 when the
+   * embed service is unreachable. Numeric `vectorSearch` is unchanged.
+   */
+  async vectorSearchText(collectionName: string, field: string, text: string, k = 10, metric: VectorMetric = 'cosine', db?: string, opts?: { filters?: Protocol.QueryOptions; maxDistance?: number }): Promise<VectorHit[]> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/vector-search-text/${collectionName}`, db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ field, text, k, metric, ...(opts?.filters ? { filters: opts.filters } : {}), ...(opts?.maxDistance !== undefined ? { max_distance: opts.maxDistance } : {}) })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed text vector search on ${collectionName}.${field}`);
+    return response.json();
+  }
+
+  /**
+   * Text hybrid search (#36): server-side embedding, then the same
+   * FTS+KNN RRF fusion as `hybridSearch`. Same configuration/error
+   * contract as `vectorSearchText`.
+   */
+  async hybridSearchText(collectionName: string, textField: string, text: string, vecField: string, k = 10, rrfK = 0, db?: string, opts?: { filters?: Protocol.QueryOptions }): Promise<VectorHit[]> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/hybrid-search-text/${collectionName}`, db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ text_field: textField, text, vec_field: vecField, k, rrf_k: rrfK, ...(opts?.filters ? { filters: opts.filters } : {}) })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed text hybrid search on ${collectionName}`);
+    return response.json();
+  }
+
+  /**
    * Personalized PageRank: teleport mass `1 - damping` on the seed set
    * (seeds = ["col/id"] or [] for classic PageRank). damping 0 = engine
    * default 0.85; top 0 = all nodes. Rows [{node, score}] score desc.
