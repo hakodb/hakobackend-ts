@@ -13,12 +13,19 @@ function snap(id: string, data: any) {
 
 function clientWithDocs(docs: any[]) {
   const client = new HakoBackendClient();
-  const getDocs = async () => ({
-    docs: docs.map((d) => snap(d.id, d)),
-    docChanges: () => [],
-    empty: docs.length === 0,
-    forEach() {},
-  }) as unknown as QuerySnapshot<any>;
+  // Filter-aware stub: honors an id== filter like the server would (the
+  // doc onSnapshot overload rides a limit-1 id-filtered query).
+  const getDocs = async (q?: any) => {
+    let rows = docs;
+    const idFilter = (q?.buildOptions?.().filters ?? []).find((f: any) => f.field === 'id' && f.op === '==');
+    if (idFilter) rows = rows.filter((d) => d.id === idFilter.value);
+    return {
+      docs: rows.map((d) => snap(d.id, d)),
+      docChanges: () => [],
+      empty: rows.length === 0,
+      forEach() {},
+    } as unknown as QuerySnapshot<any>;
+  };
   // ponytail: stub the network boundary, not the engine — the hooks
   // bind lifecycles; data flow is already proven in watch.test.ts.
   client.getDocs = getDocs as any;

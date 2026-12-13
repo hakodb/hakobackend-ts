@@ -88,7 +88,8 @@ export function useCollection<T extends DocumentData>(
   return { data, loading, error, snapshot };
 }
 
-/** Live single-document snapshot (implemented as a limit-1 filtered query, like the apps). */
+/** Live single-document snapshot via the client's doc onSnapshot overload
+ * (limit-1 id-filtered watch server-side — not a whole-collection watch). */
 export function useDoc<T extends DocumentData>(
   ref: DocumentReference<T> | null,
   client?: HakoBackendClient,
@@ -106,19 +107,11 @@ export function useDoc<T extends DocumentData>(
       setState({ data: null, loading: false, error: null });
       return;
     }
-    // ponytail: reuse useCollection's engine via a direct watchSnapshot
-    // (not by composing hooks — one subscription, no double fetch).
-    const colRef = new CollectionReference<T>(c, ref.collectionName, null, ref.db);
-    const q = new Query<T>(colRef);
-    const stop = watchSnapshot(
-      c.host(),
-      q,
-      ref.collectionName,
-      ref.db ?? c.defaultDatabase,
+    const stop = c.onSnapshot(
+      ref,
       (snap) => {
-        const hit = snap.docs.find((d) => d.id === ref.id);
         setState({
-          data: hit ? ({ ...hit.data(), id: hit.id } as T & { id: string }) : null,
+          data: snap.exists ? ({ ...snap.data(), id: snap.id } as T & { id: string }) : null,
           loading: false,
           error: null,
         });
