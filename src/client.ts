@@ -27,12 +27,23 @@ const WS_URL = BACKEND_URL.replace(/^http/, "ws");
  * Protocol definitions for backend communication
  */
 export namespace Protocol {
-  export type Op = '==' | '!=' | '>' | '<' | '>=' | '<=' | 'array-contains' | 'array-contains-any' | 'in';
+  /** Full server operator set (#20): legacy 9 + #84 word/text group +
+   * #96 0.25.x group. Wire strings mirror the server exactly. */
+  export type Op =
+    | '==' | '!=' | '>' | '<' | '>=' | '<='
+    | 'array-contains' | 'array-contains-any' | 'in'
+    | 'match' | 'match-prefix' | 'contains' | 'starts-with' | 'not-in' | 'array-all-eq'
+    | 'between' | 'is-null' | 'is-not-null' | 'exists' | 'like' | 'ends-with';
 
   export interface QueryFilter {
     field: string;
     op: Op;
     value: any;
+  }
+
+  export interface ElemMatch {
+    field: string;
+    filters: QueryFilter[];
   }
 
   export interface OrderBy {
@@ -42,9 +53,18 @@ export namespace Protocol {
 
   export interface QueryOptions {
     filters: QueryFilter[];
+    /** Flattened-any OR groups (#20): matches when ANY filter in ANY group matches. */
+    or_groups?: QueryFilter[][];
+    /** NOT groups (#20): matches when NO group fully matches. */
+    not_groups?: QueryFilter[][];
+    /** elemMatch clauses (#20): some array element matches all sub-filters. */
+    elem_match?: ElemMatch[];
     fields: string[];
     orderBy: OrderBy[];
     limit?: number;
+    offset?: number;
+    /** Scalar bound, or array tuple bound for composite cursors over
+     * multi-field orderBy (#20: bound length must equal orderBy length). */
     startAt?: any;
     startAfter?: any;
     endAt?: any;
@@ -169,11 +189,52 @@ export class SelectConstraint implements QueryConstraint {
 
 export class CursorConstraint implements QueryConstraint {
   readonly type: 'startAt' | 'startAfter' | 'endAt' | 'endBefore';
-  constructor(type: 'startAt' | 'startAfter' | 'endAt' | 'endBefore', private value: any) {
+  /**
+   * Cursor bound: a scalar for single-field orderBy, or an array tuple
+   * (one value per orderBy field, lexicographic) for composite cursors (#20).
+   */
+  constructor(type: 'startAt' | 'startAfter' | 'endAt' | 'endBefore', private value: unknown) {
     this.type = type;
   }
   apply(options: Protocol.QueryOptions) {
     options[this.type] = this.value;
+  }
+}
+
+export class OffsetConstraint implements QueryConstraint {
+  readonly type = 'offset';
+  constructor(private n: number) {}
+  apply(options: Protocol.QueryOptions) {
+    options.offset = this.n;
+  }
+}
+
+/** One OR group (#20): appended per instance; server semantics are
+ * flattened-any across all groups (matches the engine exactly). */
+export class OrGroupConstraint implements QueryConstraint {
+  readonly type = 'or_group';
+  constructor(private filters: Protocol.QueryFilter[]) {}
+  apply(options: Protocol.QueryOptions) {
+    (options.or_groups ??= []).push(this.filters);
+  }
+}
+
+/** One NOT group (#20): the doc must not fully match this group. */
+export class NotGroupConstraint implements QueryConstraint {
+  readonly type = 'not_group';
+  constructor(private filters: Protocol.QueryFilter[]) {}
+  apply(options: Protocol.QueryOptions) {
+    (options.not_groups ??= []).push(this.filters);
+  }
+}
+
+/** elemMatch clause (#20): some element of the array at `field` must
+ * match every sub-filter (sub-field "" means the element itself). */
+export class ElemMatchConstraint implements QueryConstraint {
+  readonly type = 'elem_match';
+  constructor(private field: string, private filters: Protocol.QueryFilter[]) {}
+  apply(options: Protocol.QueryOptions) {
+    (options.elem_match ??= []).push({ field: this.field, filters: this.filters });
   }
 }
 
