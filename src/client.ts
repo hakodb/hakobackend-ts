@@ -540,13 +540,14 @@ export class HakoBackendClient {
     return new DocumentReference<T>(this, collectionName, id, db);
   }
 
-  async getDocs<T = DocumentData>(q: Query<T> | CollectionReference<T>): Promise<QuerySnapshot<T>> {
+  async getDocs<T = DocumentData>(q: Query<T> | CollectionReference<T>, opts?: { expand?: string[] }): Promise<QuerySnapshot<T>> {
     const queryObj = q instanceof CollectionReference ? new Query<T>(q) : q;
     const options = queryObj.buildOptions();
     const baseUrl = queryObj.isGroup ? `/api/collectionGroup/${queryObj.colRef.name}` : `/api/collections/${queryObj.colRef.name}`;
 
     const url = this.apiUrl(baseUrl, queryObj.resolvedDb(this));
     url.searchParams.append('options', JSON.stringify(options));
+    if (opts?.expand?.length) url.searchParams.append('expand', opts.expand.join(','));
 
     const response = await this.fetchAuth(url.toString(), {
       headers: this.headers
@@ -572,8 +573,9 @@ export class HakoBackendClient {
     };
   }
 
-  async getDoc<T = DocumentData>(docRef: DocumentReference<T>): Promise<DocumentSnapshot<T>> {
+  async getDoc<T = DocumentData>(docRef: DocumentReference<T>, opts?: { expand?: string[] }): Promise<DocumentSnapshot<T>> {
     const url = this.apiUrl(`/api/collections/${docRef.collectionName}/${docRef.id}`, this.dbOf(docRef));
+    if (opts?.expand?.length) url.searchParams.append('expand', opts.expand.join(','));
     const response = await this.fetchAuth(url.toString(), {
       headers: this.headers
     });
@@ -712,6 +714,43 @@ export class HakoBackendClient {
     if (!response.ok) await throwForStatus(response, `Failed to delete document ${docRef.id}`);
     const rawData = await response.json();
     return hydrateTimestamps(rawData);
+  }
+
+  /**
+   * Bulk patch by filter (#22): sets top-level patch fields on every
+   * match server-side (per-doc Update gate, fail-closed). Plain fields
+   * only — `__type__` atomics are rejected by the server here.
+   */
+  async patchWhere(collectionName: string, filters: Protocol.QueryFilter[], patch: Record<string, any>, db?: string): Promise<{ matched: number; applied: number }> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/patch-where/${collectionName}`, db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ options: { filters, fields: [], orderBy: [] }, patch })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed bulk patch on ${collectionName}`);
+    return response.json();
+  }
+
+  /** Bulk soft-delete by filter (#22): restore window applies per doc. */
+  async deleteWhere(collectionName: string, filters: Protocol.QueryFilter[], db?: string): Promise<{ matched: number; applied: number }> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/delete-where/${collectionName}`, db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ options: { filters, fields: [], orderBy: [] } })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed bulk delete on ${collectionName}`);
+    return response.json();
+  }
+
+  /** Query plan introspection (#22): driver explain report as JSON. */
+  async explain(collectionName: string, options?: Protocol.QueryOptions, db?: string): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/explain/${collectionName}`, db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ options: options ?? { filters: [], fields: [], orderBy: [] } })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed explain on ${collectionName}`);
+    return response.json();
   }
 
   async indexCreate(collectionName: string, indexName: string, fields: string[], db?: string) {
@@ -1030,14 +1069,29 @@ export class HakoBackendClient {
     return this.aggregate(q, [{ type: 'avg', field }], db);
   }
 
-  private async aggregate<T = DocumentData>(q: Query<T> | CollectionReference<T>, aggregations: any[], db?: string) {
+  async getMinFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string) {
+    return this.aggregate(q, [{ type: 'min', field }], db);
+  }
+
+  async getMaxFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string) {
+    return this.aggregate(q, [{ type: 'max', field }], db);
+  }
+
+  /** Grouped aggregation (#22): rows `[{key, <agg>: value}]`; docs absent
+   * the group field are excluded, present-null groups under key null. */
+  async groupByAggregate<T = DocumentData>(q: Query<T> | CollectionReference<T>, groupField: string, aggregations: Array<{ type: string; field?: string; alias?: string }>, db?: string): Promise<any[]> {
+    const res = await this.aggregate(q, aggregations, db, groupField);
+    return res.data();
+  }
+
+  private async aggregate<T = DocumentData>(q: Query<T> | CollectionReference<T>, aggregations: any[], db?: string, groupBy?: string) {
     const queryObj = q instanceof CollectionReference ? new Query<T>(q) : q;
     const options = queryObj.buildOptions();
 
     const response = await this.fetchAuth(this.apiUrl(`/api/aggregate/${queryObj.colRef.name}`, db ?? queryObj.resolvedDb(this)).toString(), {
       method: 'POST',
       headers: this.headers,
-      body: JSON.stringify({ options, aggregations })
+      body: JSON.stringify({ options, aggregations, ...(groupBy ? { group_by: groupBy } : {}) })
     });
 
     if (!response.ok) {
