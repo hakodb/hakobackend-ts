@@ -410,6 +410,45 @@ export function buildApiUrl(base: string, path: string, db?: string): URL {
   if (db && db !== 'default') url.searchParams.append('db', db);
   return url;
 }
+export type VectorMetric = 'cosine' | 'l2' | 'inner_product';
+
+export interface VectorHit {
+  id: string;
+  score: number;
+  doc: any;
+}
+
+export interface TraverseHit {
+  collection: string;
+  id: string;
+  depth: number;
+  cost?: number;
+  doc: any;
+  /** Discovery route as "col/id" chain (only when includePath). */
+  path?: string[];
+  /** Edge doc per hop ("edge_col/id" or null for inline refs; only when includeVia). */
+  via?: Array<string | null>;
+}
+
+export interface TraversePredicate {
+  field?: string;
+  value: any;
+}
+
+export interface TraverseSearchOptions {
+  nodeMatch?: TraversePredicate;
+  edgeMatch?: TraversePredicate;
+  /** Defaults to field "type" when field omitted. */
+  edgeType?: TraversePredicate;
+  includePath?: boolean;
+  includeVia?: boolean;
+}
+
+function predBody(p?: TraversePredicate): any {
+  if (!p) return undefined;
+  return p.field !== undefined ? { field: p.field, value: p.value } : { value: p.value };
+}
+
 export class HakoBackendClient {
   private connection: ConnectionManager;
   private identity: { token: string } | null = null;
@@ -689,11 +728,11 @@ export class HakoBackendClient {
    * Create a vector (KNN) index over a JSON number-array field.
    * metric: 'cosine' (default) | 'l2'. dim 1..=4096.
    */
-  async vectorIndexCreate(collectionName: string, field: string, dim: number, metric: 'cosine' | 'l2' = 'cosine', db?: string, binaryStage1 = false) {
+  async vectorIndexCreate(collectionName: string, field: string, dim: number, metric: VectorMetric = 'cosine', db?: string, binaryStage1 = false, opts?: { m?: number; efConstruction?: number; efSearch?: number }) {
     const response = await this.fetchAuth(this.apiUrl('/api/vector-index', db).toString(), {
       method: "POST",
       headers: this.headers,
-      body: JSON.stringify({ collection: collectionName, field, dim, metric, binary_stage1: binaryStage1 })
+      body: JSON.stringify({ collection: collectionName, field, dim, metric, binary_stage1: binaryStage1, ...(opts?.m !== undefined ? { m: opts.m } : {}), ...(opts?.efConstruction !== undefined ? { ef_construction: opts.efConstruction } : {}), ...(opts?.efSearch !== undefined ? { ef_search: opts.efSearch } : {}) })
     });
     if (!response.ok) await throwForStatus(response, `Failed to create vector index on ${collectionName}.${field}`);
     return response.json();
@@ -704,13 +743,34 @@ export class HakoBackendClient {
    * number array (Float32Array works too — Array.from flattens it,
    * since fetch bodies are JSON). Scores are exact metric distances.
    */
-  async vectorSearch(collectionName: string, field: string, query: number[] | Float32Array, k = 10, metric: 'cosine' | 'l2' = 'cosine', db?: string): Promise<Array<{ id: string; score: number; doc: any }>> {
+  async vectorSearch(collectionName: string, field: string, query: number[] | Float32Array, k = 10, metric: VectorMetric = 'cosine', db?: string, opts?: { filters?: Protocol.QueryOptions; maxDistance?: number }): Promise<VectorHit[]> {
     const response = await this.fetchAuth(this.apiUrl(`/api/vector-search/${collectionName}`, db).toString(), {
       method: "POST",
       headers: this.headers,
-      body: JSON.stringify({ field, query: Array.from(query), k, metric })
+      body: JSON.stringify({ field, query: Array.from(query), k, metric, ...(opts?.filters ? { filters: opts.filters } : {}), ...(opts?.maxDistance !== undefined ? { max_distance: opts.maxDistance } : {}) })
     });
     if (!response.ok) await throwForStatus(response, `Failed vector search on ${collectionName}.${field}`);
+    return response.json();
+  }
+
+  /** Batch KNN (#21): one hit list per query vector, input order. */
+  async vectorSearchBatch(collectionName: string, field: string, queries: Array<number[] | Float32Array>, k = 10, metric: VectorMetric = 'cosine', db?: string): Promise<VectorHit[][]> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/vector-search-batch/${collectionName}`, db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ field, queries: queries.map((q) => Array.from(q)), k, metric })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed vector batch search on ${collectionName}.${field}`);
+    return response.json();
+  }
+
+  /** Vector index readiness (#21): is the backfill done/searchable? */
+  async vectorIndexReady(collectionName: string, field: string, db?: string): Promise<{ collection: string; field: string; ready: boolean }> {
+    const url = this.apiUrl('/api/vector-index', db);
+    url.searchParams.set('collection', collectionName);
+    url.searchParams.set('field', field);
+    const response = await this.fetchAuth(url.toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, `Failed vector index readiness on ${collectionName}.${field}`);
     return response.json();
   }
 
@@ -733,11 +793,11 @@ export class HakoBackendClient {
    * any ref field. Phase B: via (edge collection) + weight (numeric
    * prop) switch to cost-ordered Dijkstra; hits carry cost.
    */
-  async traverseSearch(collectionName: string, startId: string, direction: 'outgoing' | 'incoming' | 'both' = 'outgoing', edge: string | null = null, maxDepth = 10, k = 100, via: string | null = null, weight: string | null = null, db?: string): Promise<Array<{ collection: string; id: string; depth: number; cost?: number; doc: any }>> {
+  async traverseSearch(collectionName: string, startId: string, direction: 'outgoing' | 'incoming' | 'both' = 'outgoing', edge: string | null = null, maxDepth = 10, k = 100, via: string | null = null, weight: string | null = null, db?: string, opts?: TraverseSearchOptions): Promise<TraverseHit[]> {
     const response = await this.fetchAuth(this.apiUrl(`/api/traverse-search/${collectionName}`, db).toString(), {
       method: "POST",
       headers: this.headers,
-      body: JSON.stringify({ start_id: startId, direction, edge, max_depth: maxDepth, k, via, weight })
+      body: JSON.stringify({ start_id: startId, direction, edge, max_depth: maxDepth, k, via, weight, ...(opts?.nodeMatch ? { node_match: predBody(opts.nodeMatch) } : {}), ...(opts?.edgeMatch ? { edge_match: predBody(opts.edgeMatch) } : {}), ...(opts?.edgeType ? { edge_type: predBody(opts.edgeType) } : {}), ...(opts?.includePath ? { include_path: true } : {}), ...(opts?.includeVia ? { include_via: true } : {}) })
     });
     if (!response.ok) await throwForStatus(response, `Failed traverse search on ${collectionName}/${startId}`);
     return response.json();
@@ -756,16 +816,39 @@ export class HakoBackendClient {
     return response.json();
   }
 
+  /** Simple-paths walk (#21): every simple path per reached node
+   * (cost-ordered); pass includePath to carry full routes on hits. */
+  async simplePaths(collectionName: string, startId: string, direction: 'outgoing' | 'incoming' | 'both' = 'outgoing', edge: string | null = null, maxDepth = 10, k = 100, via: string | null = null, weight: string | null = null, db?: string, opts?: TraverseSearchOptions): Promise<TraverseHit[]> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/simple-paths/${collectionName}`, db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ start_id: startId, direction, edge, max_depth: maxDepth, k, via, weight, ...(opts?.nodeMatch ? { node_match: predBody(opts.nodeMatch) } : {}), ...(opts?.edgeMatch ? { edge_match: predBody(opts.edgeMatch) } : {}), ...(opts?.edgeType ? { edge_type: predBody(opts.edgeType) } : {}), ...(opts?.includePath ? { include_path: true } : {}), ...(opts?.includeVia ? { include_via: true } : {}) })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed simple-paths on ${collectionName}/${startId}`);
+    return response.json();
+  }
+
+  /** Graph analytics (#21): components | cycle | topo_sort | degree | communities. */
+  async graphAnalysis(collectionName: string, analysis: string, opts: { direction?: 'outgoing' | 'incoming' | 'both'; edge?: string | null; via?: string | null; weight?: string | null; nodeMatch?: TraversePredicate; edgeMatch?: TraversePredicate; edgeType?: TraversePredicate; db?: string } = {}): Promise<any> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/graph-analysis/${collectionName}`, opts.db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ analysis, direction: opts.direction ?? 'outgoing', edge: opts.edge ?? null, via: opts.via ?? null, weight: opts.weight ?? null, ...(opts.nodeMatch ? { node_match: predBody(opts.nodeMatch) } : {}), ...(opts.edgeMatch ? { edge_match: predBody(opts.edgeMatch) } : {}), ...(opts.edgeType ? { edge_type: predBody(opts.edgeType) } : {}) })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed graph analysis ${analysis} on ${collectionName}`);
+    return response.json();
+  }
+
   /**
    * Hybrid retrieval: FTS (sparse) + KNN (dense) fused with Reciprocal
    * Rank Fusion. Rows [{id, score (fused, desc), doc}]. rrfK 0 = engine
    * default 60. Needs an FTS index + a vector index on the collection.
    */
-  async hybridSearch(collectionName: string, textField: string, textQuery: string, vecField: string, query: number[] | Float32Array, k = 10, rrfK = 0, db?: string): Promise<Array<{ id: string; score: number; doc: any }>> {
+  async hybridSearch(collectionName: string, textField: string, textQuery: string, vecField: string, query: number[] | Float32Array, k = 10, rrfK = 0, db?: string, opts?: { filters?: Protocol.QueryOptions }): Promise<VectorHit[]> {
     const response = await this.fetchAuth(this.apiUrl(`/api/hybrid-search/${collectionName}`, db).toString(), {
       method: "POST",
       headers: this.headers,
-      body: JSON.stringify({ text_field: textField, text_query: textQuery, vec_field: vecField, query: Array.from(query), k, rrf_k: rrfK })
+      body: JSON.stringify({ text_field: textField, text_query: textQuery, vec_field: vecField, query: Array.from(query), k, rrf_k: rrfK, ...(opts?.filters ? { filters: opts.filters } : {}) })
     });
     if (!response.ok) await throwForStatus(response, `Failed hybrid search on ${collectionName}`);
     return response.json();
@@ -797,7 +880,7 @@ export class HakoBackendClient {
    * Seed-scoped N-hop subgraph: `{nodes, edges}` around one seed (same
    * shape as a graph export). maxDepth = hop cap (default 10).
    */
-  async subgraph(collectionName: string, seedId: string, opts: { direction?: 'outgoing' | 'incoming' | 'both'; edge?: string; via?: string; maxDepth?: number } = {}, db?: string): Promise<{ nodes: any[]; edges: any[] }> {
+  async subgraph(collectionName: string, seedId: string, opts: { direction?: 'outgoing' | 'incoming' | 'both'; edge?: string; via?: string; maxDepth?: number; projectFields?: string[] } = {}, db?: string): Promise<{ nodes: any[]; edges: any[] }> {
     const response = await this.fetchAuth(this.apiUrl(`/api/subgraph/${collectionName}`, db).toString(), {
       method: "POST",
       headers: this.headers,
@@ -806,7 +889,8 @@ export class HakoBackendClient {
         direction: opts.direction ?? 'outgoing',
         edge: opts.edge ?? null,
         via: opts.via ?? null,
-        max_depth: opts.maxDepth ?? 10
+        max_depth: opts.maxDepth ?? 10,
+        ...(opts.projectFields ? { project_fields: opts.projectFields } : {})
       })
     });
     if (!response.ok) await throwForStatus(response, `Failed subgraph on ${collectionName}/${seedId}`);
