@@ -260,11 +260,13 @@ class ConnectionManager {
   private subscriptions: Map<string, { tableName: string; options: Protocol.QueryOptions | null; isGroup: boolean; db: string }> = new Map();
   private listeners: Map<string, Set<(change: Protocol.ChangeEvent) => void>> = new Map();
   private identity: { token: string } | null = null;
+  private readonly silent: boolean;
   private isConnected: boolean = false;
   private reconnectDelay: number = 1000;
   private closed: boolean = false;
 
-  constructor() {
+  constructor(silent = false) {
+    this.silent = silent;
     this.connect();
   }
 
@@ -291,7 +293,7 @@ class ConnectionManager {
     this.socket = ws;
 
     ws.onopen = () => {
-      console.log('[HakoBackend] Connected to backend');
+      if (!this.silent) console.log('[HakoBackend] Connected to backend');
       this.isConnected = true;
       this.reconnectDelay = 1000;
       this.resubscribe();
@@ -318,7 +320,7 @@ class ConnectionManager {
     ws.onclose = () => {
       this.isConnected = false;
       if (this.closed) return;
-      console.warn(`[HakoBackend] Disconnected, retrying in ${this.reconnectDelay}ms`);
+      if (!this.silent) console.warn(`[HakoBackend] Disconnected, retrying in ${this.reconnectDelay}ms`);
       setTimeout(() => this.connect(), this.reconnectDelay);
       this.reconnectDelay = Math.min(this.reconnectDelay * 2, 10000);
     };
@@ -352,7 +354,7 @@ class ConnectionManager {
 
   private resubscribe() {
     if (this.subscriptions.size > 0) {
-      console.log(`[HakoBackend] Resubscribing to ${this.subscriptions.size} subscriptions`);
+      if (!this.silent) console.log(`[HakoBackend] Resubscribing to ${this.subscriptions.size} subscriptions`);
       this.subscriptions.forEach((subscription, subscriptionKey) => {
         this.send({
           type: 'subscribe',
@@ -537,9 +539,9 @@ export class HakoBackendClient {
    * browser default) or "include" for cookie-mode local auth against a
    * cross-origin backend URL. WS identity is unaffected (token frames).
    */
-  constructor(opts?: { credentials?: RequestCredentials }) {
+  constructor(opts?: { credentials?: RequestCredentials; silent?: boolean }) {
     this.credentialsMode = opts?.credentials ?? 'same-origin';
-    this.connection = new ConnectionManager();
+    this.connection = new ConnectionManager(opts?.silent ?? false);
   }
 
   /** Single fetch seam: applies the credentials mode to every call. */
@@ -1656,6 +1658,34 @@ export class HakoBackendClient {
   async adminConfig(): Promise<any> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/config').toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch admin config');
+    return response.json();
+  }
+
+  /** Policy diagnostic (#39/#35): why would this identity be allowed or
+   * denied on this collection+method? Admin-gated server-side; read-only.
+   * `fields_allowed` is null when neither `data` nor `doc` is given. */
+  async policyEval(input: {
+    collection: string;
+    method: 'get' | 'list' | 'create' | 'update' | 'delete';
+    uid?: string | null;
+    claims?: Record<string, any>;
+    doc?: Record<string, any> | null;
+    data?: Record<string, any> | null;
+  }, db?: string): Promise<{
+    collection: string;
+    policy: string;
+    method: string;
+    allowed: boolean;
+    rule_is_fields: boolean;
+    strip_fields: string[];
+    fields_allowed: boolean | null;
+  }> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/policy/eval', db).toString(), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to evaluate policy');
     return response.json();
   }
 
