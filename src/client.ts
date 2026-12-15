@@ -109,6 +109,25 @@ export interface FileMeta {
 
 /** Soft-delete retention record (GET /api/admin/restore-available and
  * /api/admin/delete-queue). Times are Unix seconds. */
+/** One linked provider identity (#169): the caller's account linked
+ * this provider uid to itself. `linked_at` is epoch seconds. */
+export interface LinkRecord {
+  provider_uid: string;
+  provider: any;
+  linked_at: any;
+}
+
+/** Result of an action-token issuance (#170): the raw token is echoed
+ * only to privileged callers (admin / scoped service) for operator-assisted
+ * delivery; self-service verify requests return `{success, uid}` with no
+ * token (delivery is via the server webhook to the app's mailer). */
+export interface ActionTokenIssuance {
+  success?: boolean;
+  token?: string;
+  exp?: number;
+  uid?: string;
+}
+
 export interface RestoreRecord {
   col: string;
   id: string;
@@ -1497,6 +1516,88 @@ export class HakoBackendClient {
       headers: this.headers
     });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch profile');
+    return response.json();
+  }
+
+  /** Link another provider identity to the signed-in account (#169):
+   * present a fresh token from that provider. Explicit only — never
+   * inferred from email. 409 when the identity is bound elsewhere. */
+  async linkAccount(providerToken: string): Promise<{ success: boolean; linked: string; already: boolean }> {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/link'), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ token: providerToken })
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to link account');
+    return response.json();
+  }
+
+  /** Remove one of the caller's provider links (#169). */
+  async unlinkAccount(providerUid: string): Promise<{ success: boolean }> {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/unlink'), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ provider_uid: providerUid })
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to unlink account');
+    return response.json();
+  }
+
+  /** List the caller's linked provider identities (#169). */
+  async listLinks(): Promise<LinkRecord[]> {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/links'), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, 'Failed to list links');
+    return response.json();
+  }
+
+  /** Request an email-verification token (#170): self callers receive
+   * an ack only (the token is delivered via the server webhook to the
+   * app's mailer — never echoed, so verification can't self-attest);
+   * admin/service callers receive the token for operator delivery. */
+  async requestEmailVerification(uid?: string): Promise<ActionTokenIssuance> {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/verify-email/request'), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify(uid ? { uid } : {})
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to request email verification');
+    return response.json();
+  }
+
+  /** Confirm email verification with a delivered token (#170). */
+  async confirmEmailVerification(token: string): Promise<{ success: boolean }> {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/verify-email/confirm'), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ token })
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to confirm email verification');
+    return response.json();
+  }
+
+  /** Request a password-reset token (#170): uniform ack; a token is
+   * returned only to admin/service/self-authenticated callers — other
+   * callers' tokens are delivered via the server's configured webhook
+   * and never appear here. */
+  async requestPasswordReset(login: string): Promise<{ success: boolean; token?: string; exp?: number }> {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/password-reset/request'), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ login })
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to request password reset');
+    return response.json();
+  }
+
+  /** Complete a password reset with a delivered token (#170): sets the
+   * new password and revokes all existing sessions. */
+  async confirmPasswordReset(token: string, password: string): Promise<{ success: boolean }> {
+    const response = await this.fetchAuth(this.baseUrl('/api/auth/password-reset/confirm'), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ token, password })
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to reset password');
     return response.json();
   }
 
