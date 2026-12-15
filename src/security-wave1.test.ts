@@ -13,6 +13,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function stubFetch(payload: any, ok = true, status = 200) {
+  const calls: Array<{ url: string; init: any }> = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init: any) => {
+      calls.push({ url, init });
+      return { ok, status, json: async () => payload } as any;
+    }),
+  );
+  return calls;
+}
+
 function source(token: string | null): TokenSource & { emit(): void; set(t: string | null): void } {
   let current = token;
   const cbs = new Set<() => void>();
@@ -204,6 +216,54 @@ describe('L1: register extra cannot override credentials', () => {
       expect(body.id).toBe('alice');
       expect(body.password).toBe('s3cret');
       expect(body.plan).toBe('pro');
+    } finally {
+      client.dispose();
+    }
+  });
+});
+
+describe('silent flag + policyEval (#11/#35 parity)', () => {
+  it('silent client constructs and operates without connection logs', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const client = new HakoBackendClient({ silent: true });
+      try {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ allowed: true }) }) as any),
+        );
+        const res = await client.policyEval({ collection: 'docs', method: 'get', uid: 'local:u1' });
+        expect(res.allowed).toBe(true);
+        expect(log).not.toHaveBeenCalled();
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        client.dispose();
+      }
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('policyEval posts the diagnostic body to the admin endpoint', async () => {
+    const client = new HakoBackendClient();
+    try {
+      const calls = stubFetch({
+        collection: 'docs', policy: 'docs', method: 'create',
+        allowed: true, rule_is_fields: true, strip_fields: [], fields_allowed: true,
+      });
+      const res = await client.policyEval({
+        collection: 'docs', method: 'create', uid: 'local:u1',
+        claims: { unit: 'ops' }, data: { unit: 'ops' },
+      });
+      expect(res.fields_allowed).toBe(true);
+      expect(calls[0].url).toContain('/api/admin/policy/eval');
+      expect(calls[0].init.method).toBe('POST');
+      expect(JSON.parse(calls[0].init.body)).toEqual({
+        collection: 'docs', method: 'create', uid: 'local:u1',
+        claims: { unit: 'ops' }, data: { unit: 'ops' },
+      });
     } finally {
       client.dispose();
     }
