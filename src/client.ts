@@ -28,18 +28,26 @@ const WS_URL = BACKEND_URL.replace(/^http/, "ws");
  */
 export namespace Protocol {
   /** Full server operator set (#20): legacy 9 + #84 word/text group +
-   * #96 0.25.x group. Wire strings mirror the server exactly. */
+   * #96 0.25.x group + #179 element-wise group. Wire strings mirror
+   * the server exactly. */
   export type Op =
     | '==' | '!=' | '>' | '<' | '>=' | '<='
     | 'array-contains' | 'array-contains-any' | 'in'
     | 'match' | 'match-prefix' | 'contains' | 'starts-with' | 'not-in' | 'array-all-eq'
-    | 'between' | 'is-null' | 'is-not-null' | 'exists' | 'like' | 'ends-with';
+    | 'between' | 'is-null' | 'is-not-null' | 'exists' | 'like' | 'ends-with'
+    | 'array-contains-all' | 'array-all';
 
-  export interface QueryFilter {
-    field: string;
+  /** Element predicate for `array-all` (#612/#179): every element of
+   * the doc array at the field must satisfy `op` against `value`.
+   * `op` may itself be 'array-all' with a nested predicate value. */
+  export interface ArrayAllPredicate {
     op: Op;
     value: any;
   }
+
+  export type QueryFilter =
+    | { field: string; op: Exclude<Op, 'array-all'>; value: any }
+    | { field: string; op: 'array-all'; value: ArrayAllPredicate };
 
   export interface ElemMatch {
     field: string;
@@ -181,7 +189,11 @@ export class WhereConstraint implements QueryConstraint {
   readonly type = 'where';
   constructor(private field: string, private op: Protocol.Op, private value: any) {}
   apply(options: Protocol.QueryOptions) {
-    options.filters.push({ field: this.field, op: this.op, value: this.value });
+    if (this.op === 'array-all') {
+      options.filters.push({ field: this.field, op: 'array-all', value: this.value as Protocol.ArrayAllPredicate });
+    } else {
+      options.filters.push({ field: this.field, op: this.op, value: this.value });
+    }
   }
 }
 
