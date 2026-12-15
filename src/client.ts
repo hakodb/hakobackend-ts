@@ -57,6 +57,9 @@ export namespace Protocol {
     or_groups?: QueryFilter[][];
     /** NOT groups (#20): matches when NO group fully matches. */
     not_groups?: QueryFilter[][];
+    /** NOT-OR groups (#39): each group OR-combined, then negated
+     * (three-valued: absent-field members are UNKNOWN and reject). */
+    not_or_groups?: QueryFilter[][];
     /** elemMatch clauses (#20): some array element matches all sub-filters. */
     elem_match?: ElemMatch[];
     fields: string[];
@@ -225,6 +228,16 @@ export class NotGroupConstraint implements QueryConstraint {
   constructor(private filters: Protocol.QueryFilter[]) {}
   apply(options: Protocol.QueryOptions) {
     (options.not_groups ??= []).push(this.filters);
+  }
+}
+
+/** One NOT-OR group (#39): the doc must not match ANY member (negation
+ * of the OR-combined group, three-valued like NOT groups). */
+export class NotOrGroupConstraint implements QueryConstraint {
+  readonly type = 'not_or_group';
+  constructor(private filters: Protocol.QueryFilter[]) {}
+  apply(options: Protocol.QueryOptions) {
+    (options.not_or_groups ??= []).push(this.filters);
   }
 }
 
@@ -447,6 +460,42 @@ export interface TraverseSearchOptions {
 function predBody(p?: TraversePredicate): any {
   if (!p) return undefined;
   return p.field !== undefined ? { field: p.field, value: p.value } : { value: p.value };
+}
+
+/** Join modes (#39): keyed (by inner id, or indexed inner field when
+ * `on_inner` set), hash (unindexed inner field), reference (`on_outer`
+ * holds a `{"__ref__": "coll/id"}` marker). */
+export type JoinMode = 'keyed' | 'hash' | 'reference';
+
+export interface JoinSpec {
+  collection: string;
+  on_outer: string;
+  on_inner?: string;
+  mode?: JoinMode;
+  fields?: string[];
+}
+
+/** One joined row (#39): flattened docs (`{id, ...data}` both sides);
+ * outer rows with no inner match are excluded server-side. */
+export interface JoinRow {
+  outer: { id: string; [key: string]: any };
+  inner: { id: string; [key: string]: any };
+}
+
+/** Declared schema field kinds (#39), mirroring server wire names. */
+export type FieldKind = 'string' | 'int' | 'float' | 'bool' | 'null' | 'array' | 'map' | 'bytes' | 'timestamp' | 'any';
+
+export interface FieldRule {
+  name: string;
+  kind: FieldKind;
+  required?: boolean;
+  default?: any;
+}
+
+/** Per-collection schema declaration (#39): constrains only the named
+ * fields; undeclared fields stay free. */
+export interface CollectionSchema {
+  fields: FieldRule[];
 }
 
 export class HakoBackendClient {
@@ -756,6 +805,57 @@ export class HakoBackendClient {
       body: JSON.stringify({ options: options ?? { filters: [], fields: [], orderBy: [] } })
     });
     if (!response.ok) await throwForStatus(response, `Failed explain on ${collectionName}`);
+    return response.json();
+  }
+
+  /** Engine join (#39): POST /api/join/{collection}. `options` filters/
+   * limits the outer side (limit/offset slice joined rows server-side);
+   * cursor bounds are rejected by the server. */
+  async join(collectionName: string, spec: JoinSpec, opts?: { options?: Protocol.QueryOptions; db?: string }): Promise<JoinRow[]> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/join/${collectionName}`, opts?.db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify({ options: opts?.options ?? { filters: [], fields: [], orderBy: [] }, join: spec })
+    });
+    if (!response.ok) await throwForStatus(response, `Failed join on ${collectionName}`);
+    return response.json();
+  }
+
+  /** Declare/replace a collection schema (#39): engine-side required/
+   * kind/default gate on writes (hako/cluster drivers; 501 elsewhere). */
+  async setSchema(collectionName: string, schema: CollectionSchema, db?: string): Promise<CollectionSchema> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/schema/${collectionName}`, db).toString(), {
+      method: "PUT",
+      headers: this.headers,
+      body: JSON.stringify(schema)
+    });
+    if (!response.ok) await throwForStatus(response, `Failed to set schema on ${collectionName}`);
+    const body = await response.json();
+    return body.schema ?? schema;
+  }
+
+  /** Read a collection schema (#39); null when none is declared. */
+  async getSchema(collectionName: string, db?: string): Promise<CollectionSchema | null> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/schema/${collectionName}`, db).toString(), { headers: this.headers });
+    if (response.status === 404) return null;
+    if (!response.ok) await throwForStatus(response, `Failed to get schema on ${collectionName}`);
+    return response.json();
+  }
+
+  /** Clear a collection schema (#39): writes become unconstrained. */
+  async clearSchema(collectionName: string, db?: string): Promise<{ success: boolean }> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/schema/${collectionName}`, db).toString(), {
+      method: "DELETE",
+      headers: this.headers
+    });
+    if (!response.ok) await throwForStatus(response, `Failed to clear schema on ${collectionName}`);
+    return response.json();
+  }
+
+  /** Names of collections with declared schemas visible to this caller (#39). */
+  async listSchemas(db?: string): Promise<string[]> {
+    const response = await this.fetchAuth(this.apiUrl('/api/schemas', db).toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, 'Failed to list schemas');
     return response.json();
   }
 
@@ -1278,6 +1378,19 @@ export class HakoBackendClient {
     const body = await response.json();
     // hakobackend reports `{status, db}`; legacy callers read `.type`.
     return { status: body.status, type: body.db ?? body.type };
+  }
+
+  /** Readiness probe (#39): true when the server reports ready.
+   * Never throws (a probe must not crash its caller). */
+  async ready(): Promise<boolean> {
+    try {
+      const response = await fetch(this.baseUrl('/api/ready').toString());
+      if (!response.ok) return false;
+      const body = await response.json().catch(() => null);
+      return body?.ready ?? true;
+    } catch {
+      return false;
+    }
   }
 
   // --- Local auth (BFF cookies + bearer-capable responses) ---

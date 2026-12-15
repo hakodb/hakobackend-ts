@@ -98,6 +98,7 @@ file uploads). Bearer-token flows are unaffected.
 | 0.2.x | + FieldValue/Timestamp sentinels, `?db=`, managed files, `POST /api/indexes`, pass-through hydration |
 | 0.3.x | + token bridge, watch engine, React entry (`@hakodb/backend/react`), archive (`relocateDocs`/`load`/`unload`/`unloaded`, `getField`), vector (`vectorIndexCreate`/`vectorSearch` KNN), doc `onSnapshot` overload |
 | 0.4.x | + full query parity (15 newer ops, `offset`, or/not/elemMatch, composite cursors), filtered/batch vector + readiness, graph predicates/simple-paths/analytics, bulk mutate, min/max/groupBy aggregates, `explain`, `?expand=`, index lifecycle + engine admin, auth completion (`refresh`, `credentials`, GitHub login URL); text search via server embedder (`vectorSearchText`/`hybridSearchText`, server `[embed]`) — pairs with hakobackend ≥ 0.12 |
+| 0.4.3 | + engine `join` (keyed/hash/reference), collection schemas (`setSchema`/`getSchema`/`clearSchema`/`listSchemas`), `not_or_groups` (`NotOrGroupConstraint`), `ready()` probe — pairs with hakobackend ≥ 0.13 |
 
 Timestamps stay ISO strings client-side (parseable); the old object-wrapper
 hydrator is gone — see `hydrate.test.ts` for the regression contract.
