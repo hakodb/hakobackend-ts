@@ -19,8 +19,11 @@ export interface TokenSource {
 export interface BindOptions {
   /**
    * Patch `window.fetch` to attach the bearer token (default true).
-   * Only matched URLs are touched (default: `/api/`); SSR-safe
-   * (no window = no patch, WS identity still binds).
+   * Default scoping (#42 M2): only same-origin URLs and the client's
+   * backend origin receive the bearer — a third-party URL that merely
+   * contains `/api/` never leaks the token. Passing `matchUrls`
+   * replaces the default with explicit regexes (app responsibility).
+   * SSR-safe (no window = no patch, WS identity still binds).
    */
   interceptFetch?: boolean;
   matchUrls?: RegExp[];
@@ -28,7 +31,7 @@ export interface BindOptions {
   bindSocket?: boolean;
 }
 
-const DEFAULT_MATCH = [/\/api\//];
+const DEFAULT_MATCH: RegExp[] | undefined = undefined;
 
 /**
  * Bind a token source to a client. Explicit opt-in (call once at app
@@ -39,7 +42,7 @@ export function bindTokenSource(
   source: TokenSource,
   opts: BindOptions = {},
 ): () => void {
-  const { interceptFetch = true, matchUrls = DEFAULT_MATCH, bindSocket = true } = opts;
+  const { interceptFetch = true, matchUrls, bindSocket = true } = opts;
 
   let stopped = false;
   const push = () => {
@@ -56,14 +59,33 @@ export function bindTokenSource(
     // ponytail: keep the original REFERENCE for restore (a bound copy
     // would fail identity checks); call it with explicit receiver.
     const originalFetch = window.fetch;
-    window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const backendOrigin = client.backendOrigin();
+    const wrapped = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-      if (matchUrls.some((re) => re.test(url))) {
+      let matched: boolean;
+      if (matchUrls) {
+        matched = matchUrls.some((re) => re.test(url));
+      } else {
+        // Default scoping (#42 M2): same-origin, or the configured
+        // backend origin — never arbitrary third-party /api/ URLs.
+        try {
+          const u = new URL(url, window.location.href);
+          matched = u.origin === window.location.origin || (!!backendOrigin && u.origin === backendOrigin);
+        } catch {
+          matched = false;
+        }
+      }
+      // Stopped bindings never attach (#42 L2), even if a stale wrapper
+      // survives in a stacked patch chain.
+      if (!stopped && matched) {
         try {
           const token = await source.getToken();
           if (token) {
             init = init || {};
-            const headers = new Headers(init.headers);
+            // Seed from a Request input's own headers (#42 L3) so an
+            // explicit Authorization there is honored, not clobbered.
+            const headers = new Headers(input instanceof Request ? input.headers : undefined);
+            if (init.headers) new Headers(init.headers).forEach((v, k) => headers.set(k, v));
             if (!headers.has('Authorization')) {
               headers.set('Authorization', `Bearer ${token}`);
             }
@@ -75,8 +97,13 @@ export function bindTokenSource(
       }
       return originalFetch.call(window, input, init);
     }) as typeof window.fetch;
+    window.fetch = wrapped;
     restoreFetch = () => {
-      window.fetch = originalFetch;
+      // Stack-safe restore (#42 L2): only unwrap when this binding's
+      // wrapper is still on top; never clobber a later binding.
+      if (window.fetch === wrapped) {
+        window.fetch = originalFetch;
+      }
     };
   }
 

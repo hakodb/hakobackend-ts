@@ -213,13 +213,27 @@ export function watchSnapshot<T = DocumentData>(
 
   loadInitial();
 
-  // If the initial fetch fired before the token was ready (e.g.
-  // right after a page refresh), it failed with 403 and left the snapshot
-  // empty. Refetch once the identity becomes available — but only if the
-  // first attempt didn't already succeed (avoids duplicate fetches on
-  // periodic token refreshes).
+  // Identity changes refetch unconditionally (#42 M3): covers the
+  // 403-before-token bootstrap AND logout/account-switch, where the
+  // previous identity's docs must be purged, not left rendered. The
+  // shared in-flight entry is dropped so a fetch started under the old
+  // identity cannot satisfy the new one; an empty snapshot is emitted
+  // immediately so stale rows never survive the switch tick.
   const refetchOnIdentity = () => {
-    if (!loadSucceeded) void loadInitial();
+    const key = `${db}|${colName}|${JSON.stringify(options)}`;
+    inflight.delete(key);
+    currentDocs = [];
+    pendingChanges = [];
+    loadSucceeded = false;
+    onNext({
+      docs: [],
+      docChanges: () => [],
+      empty: true,
+      forEach(callback: any) {
+        void callback;
+      },
+    });
+    void loadInitial();
   };
   const stopListeningIdentity = host.onIdentityChange(refetchOnIdentity);
 

@@ -270,9 +270,10 @@ class ConnectionManager {
 
   private connect() {
     if (this.closed || typeof WebSocket === 'undefined') return;
-    const url = this.identity?.token
-      ? `${WS_URL}/ws?token=${encodeURIComponent(this.identity.token)}`
-      : `${WS_URL}/ws`;
+    // No ?token= in the URL (#42 M1): the bearer would land in proxy/
+    // server logs. The server accepts per-subscribe frame tokens (sent
+    // in subscribe/resubscribe below) and cookie/header upgrade auth.
+    const url = `${WS_URL}/ws`;
     // ponytail: guard the constructor (not just the callbacks) — an empty
     // base URL (tests, SSR, misconfig) throws synchronously here, which
     // used to crash module scope. Degrade to disconnected + backoff.
@@ -419,7 +420,27 @@ async function throwForStatus(response: Response, fallback: string): Promise<nev
  * explicitly) so URL shaping is unit-testable without a client.
  */
 export function buildApiUrl(base: string, path: string, db?: string): URL {
-  const url = new URL(path, base);
+  // Per-segment encoding (#42 M4): interpolated collection/id/field
+  // values cannot break out of their segment (no /, ?, #, \ smuggling);
+  // legitimate hierarchical collection paths keep their slashes as
+  // separators. Dot segments are rejected outright — URL normalization
+  // (including %2e forms) would otherwise traverse to a sibling path.
+  const encoded = path
+    .split('/')
+    .map((seg) => {
+      let decoded = seg;
+      try {
+        decoded = decodeURIComponent(seg);
+      } catch {
+        // malformed escape: fall through, encodeURIComponent escapes %.
+      }
+      if (decoded === '.' || decoded === '..') {
+        throw new Error(`invalid path segment in "${path}"`);
+      }
+      return seg.includes('%') ? seg : encodeURIComponent(seg);
+    })
+    .join('/');
+  const url = new URL(encoded, base);
   if (db && db !== 'default') url.searchParams.append('db', db);
   return url;
 }
@@ -540,6 +561,16 @@ export class HakoBackendClient {
     return buildApiUrl(BACKEND_URL || 'http://localhost', path, name);
   }
 
+  /** Origin of the configured backend (#42 M2): the fetch interceptor
+   * scopes bearer attachment to same-origin or this origin. */
+  backendOrigin(): string {
+    try {
+      return new URL(this.baseUrl('/')).origin;
+    } catch {
+      return '';
+    }
+  }
+
   /** Absolute URL for non-`?db=` endpoints (auth/health): same localhost
    * fallback as apiUrl so an unset backend URL never throws Invalid URL. */
   private baseUrl(path: string): string {
@@ -557,13 +588,18 @@ export class HakoBackendClient {
   }
 
   setIdentity(id: { token: string } | null) {
+    const prevToken = this.identity?.token ?? null;
+    const nextToken = id?.token ?? null;
     this.identity = id;
     // Propagate to the socket layer so pending (previously anonymous)
     // subscriptions are re-emitted with the fresh token.
     this.connection.setIdentity(id);
-    // Notify active snapshots so they can refetch their initial data, which
-    // may have failed with 403 before the token was ready.
-    if (id?.token) {
+    // Notify active snapshots on EVERY change (#42 M3): setting lets
+    // refetch after a 403-before-token; clearing/switching must purge
+    // the previous identity's snapshot data, not leave it rendered.
+    // Identical-token re-sets are no-ops for snapshots (no refetch storm
+    // on repeated pushes of the same credential).
+    if (prevToken !== nextToken) {
       this.identityListeners.forEach((listener) => listener());
     }
   }
@@ -1399,7 +1435,9 @@ export class HakoBackendClient {
     const response = await this.fetchAuth(this.baseUrl('/api/auth/register'), {
       method: 'POST',
       headers: this.headers,
-      body: JSON.stringify({ id, password, ...(extra || {}) })
+      // Extra fields first (#42 L1): a caller object can never override
+      // the credentials being registered.
+      body: JSON.stringify({ ...(extra || {}), id, password })
     });
     if (!response.ok) await throwForStatus(response, 'Registration failed');
     return response.json();
@@ -1421,6 +1459,9 @@ export class HakoBackendClient {
       headers: this.headers
     });
     if (!response.ok) await throwForStatus(response, 'Logout failed');
+    // Clear the local identity mirror (#42 L4): token, socket identity,
+    // and snapshot refetch/purge follow from setIdentity.
+    this.setIdentity(null);
     return response.json();
   }
 
