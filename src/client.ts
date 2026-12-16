@@ -49,6 +49,32 @@ export namespace Protocol {
     | { field: string; op: Exclude<Op, 'array-all'>; value: any }
     | { field: string; op: 'array-all'; value: ArrayAllPredicate };
 
+  /** Cluster topology snapshot (#37 admin surface). `epoch` is an
+   * in-process promotion counter for humans — NOT a fencing token. */
+  export interface ClusterInfo {
+    members: number;
+    writer_index: number;
+    epoch: number;
+    /** Reads served per member (fan-out accounting). */
+    read_counts: number[];
+    /** Live socket peerings (0 = mesh not connected). */
+    peer_count: number;
+  }
+
+  /** One replica's health row (#37): lag in write-micros vs writer. */
+  export interface ReplicaHealthInfo {
+    index: number;
+    lag_versions: number;
+    healthy: boolean;
+  }
+
+  /** One audit journal entry (#159): ts + ev + event fields (strings). */
+  export interface AuditEntry {
+    ts: string;
+    ev: string;
+    [key: string]: string;
+  }
+
   export interface ElemMatch {
     field: string;
     filters: QueryFilter[];
@@ -928,11 +954,11 @@ export class HakoBackendClient {
     return response.json();
   }
 
-  async indexCreate(collectionName: string, indexName: string, fields: string[], db?: string, opts?: { kind?: 'simple' | 'composite' | 'fts'; unique?: boolean }) {
+  async indexCreate(collectionName: string, indexName: string, fields: string[], db?: string, opts?: { kind?: 'simple' | 'composite' | 'fts'; unique?: boolean; sparse?: boolean }) {
     const response = await this.fetchAuth(this.apiUrl('/api/indexes', db).toString(), {
       method: "POST",
       headers: this.headers,
-      body: JSON.stringify({ collection: collectionName, name: indexName, fields, ...(opts?.kind ? { kind: opts.kind } : {}), ...(opts?.unique ? { unique: true } : {}) })
+      body: JSON.stringify({ collection: collectionName, name: indexName, fields, ...(opts?.kind ? { kind: opts.kind } : {}), ...(opts?.unique ? { unique: true } : {}), ...(opts?.sparse ? { sparse: true } : {}) })
     });
     if (!response.ok) await throwForStatus(response, `Failed to create index ${indexName} on ${collectionName}`);
     return response.json();
@@ -1678,6 +1704,86 @@ export class HakoBackendClient {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/engine/indexes-ready', db).toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch indexes readiness');
     return response.json();
+  }
+
+  /** Cluster topology + accounting (#37). Admin-gated server-side;
+   * non-cluster drivers answer 501. */
+  async clusterInfo(db?: string): Promise<Protocol.ClusterInfo> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/cluster/info', db).toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, 'Failed to fetch cluster info');
+    return response.json();
+  }
+
+  /** Per-replica health (#37): drives the lag-guard recomputation
+   * server-side before answering. */
+  async clusterHealth(db?: string): Promise<Protocol.ReplicaHealthInfo[]> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/cluster/health', db).toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, 'Failed to fetch cluster health');
+    return response.json();
+  }
+
+  /** Promote a member to writer (#37); resolves with the new epoch.
+   * Out-of-range/tailer index = 400 server-side. */
+  async clusterPromote(index: number, db?: string): Promise<{ epoch: number }> {
+    const response = await this.fetchAuth(this.apiUrl('/api/admin/cluster/promote', db).toString(), {
+      method: 'POST',
+      headers: this.headers,
+      body: JSON.stringify({ index }),
+    });
+    if (!response.ok) await throwForStatus(response, `Failed to promote cluster member ${index}`);
+    return response.json();
+  }
+
+  /** Audit journal window (#159): newest-first entries from the bounded
+   * in-memory ring mirroring the journald stream. Admin-gated.
+   * `ev` = exact event string filter; `actor` matches the entry's
+   * login/uid/admin field; `limit` default 100, clamped server-side. */
+  async adminAudit(opts?: { ev?: string; actor?: string; limit?: number }, db?: string): Promise<Protocol.AuditEntry[]> {
+    const url = this.apiUrl('/api/admin/audit', db);
+    if (opts?.ev) url.searchParams.set('ev', opts.ev);
+    if (opts?.actor) url.searchParams.set('actor', opts.actor);
+    if (opts?.limit !== undefined) url.searchParams.set('limit', String(opts.limit));
+    const response = await this.fetchAuth(url.toString(), { headers: this.headers });
+    if (!response.ok) await throwForStatus(response, 'Failed to fetch audit entries');
+    return response.json();
+  }
+
+  /** SSE change-stream URL (contract §7): GET /api/stream/<collection>
+   * with `options` (Query snapshot+filter) and optional `group`.
+   * The WS watch API is the primary realtime surface; this URL serves
+   * EventSource/curl consumers. */
+  collectionStreamUrl(collectionName: string, opts?: { options?: Protocol.QueryOptions; group?: string; token?: string }, db?: string): string {
+    const url = this.apiUrl(`/api/stream/${collectionName}`, db);
+    if (opts?.options) url.searchParams.set('options', JSON.stringify(opts.options));
+    if (opts?.group) url.searchParams.set('group', opts.group);
+    // ?token= fallback lands in the URL — TLS only (contract §7).
+    // Without it, cookie auth rides same-origin EventSource requests.
+    if (opts?.token) url.searchParams.set('token', opts.token);
+    return url.toString();
+  }
+
+  /** Browser EventSource subscription over collectionStreamUrl.
+   * Returns null where EventSource is unavailable (Node, tests).
+   * Caller owns close(). */
+  collectionStream(
+    collectionName: string,
+    opts?: { options?: Protocol.QueryOptions; group?: string; token?: string },
+    handlers?: { onChange?: (doc: any) => void; onError?: (e: any) => void },
+    db?: string,
+  ): EventSource | null {
+    if (typeof EventSource === 'undefined') return null;
+    const es = new EventSource(this.collectionStreamUrl(collectionName, opts, db));
+    if (handlers?.onChange) {
+      es.addEventListener('change', (e: MessageEvent) => {
+        try {
+          handlers.onChange!(JSON.parse(e.data));
+        } catch {
+          handlers.onChange!(e.data);
+        }
+      });
+    }
+    if (handlers?.onError) es.onerror = handlers.onError;
+    return es;
   }
 
   /** Per-collection size/accounting snapshot. */
