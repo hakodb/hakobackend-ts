@@ -61,6 +61,33 @@ won't catch them):
   shapes resolve gateway-side per HTTP_CONTRACT §4. Single-underscore
   payloads store as plain data with no error.
 
+## Array predicates and sparse indexes
+
+`array-contains-all` requires every listed value in the document array.
+`array-all` takes an element predicate `{op, value}` and requires every
+element to satisfy it. The predicate value may itself be another predicate
+where the server supports nesting.
+
+```ts
+const q = new Query(client.collection("posts"), [
+  new WhereConstraint("tags", "array-contains-all", ["typescript", "rust"]),
+  new WhereConstraint("scores", "array-all", { op: ">", value: 0 }),
+]);
+const snapshot = await client.getDocs(q);
+```
+
+Create a sparse unique index when an optional identifier must be unique only
+where present. `sparse` requires `unique: true`; absent and null values do not
+claim uniqueness, while present duplicates are rejected. Creation backfills
+existing documents and refuses historical duplicates.
+
+```ts
+await client.indexCreate("people", "nationalId", ["nationalId"], undefined, {
+  unique: true,
+  sparse: true,
+});
+```
+
 ## Server-side embedding (text search)
 
 When the server is configured with `[embed]` (hakobackend.toml →
