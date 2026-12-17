@@ -138,3 +138,52 @@ function Posts() {
 `useCollection(query | null)` and `useDoc(ref | null)` return
 `{ data, loading, error, snapshot }`. Concurrent identical subscriptions
 share one bootstrap fetch.
+
+## Auth actions and administration
+
+Account linking is explicit and performed while authenticated as the target
+identity. Provider identities are never merged by email inference.
+
+```ts
+await client.linkAccount(providerToken);
+await client.unlinkAccount(providerUid);
+const links = await client.listLinks();
+```
+
+For password reset and email verification, the application owns addresses
+and delivery. The server owns the single-use token lifecycle. Verification
+tokens are never returned merely because the caller asks for their own;
+obtain them through the configured delivery webhook or a privileged flow.
+
+```ts
+await client.requestPasswordReset(login);
+await client.confirmPasswordReset(token, newPassword);
+
+await client.requestEmailVerification(uid);
+await client.confirmEmailVerification(token);
+```
+
+Cluster administration is admin-gated. `epoch` orders promotions in-process;
+it is not a fencing token. The audit read surface is also admin-gated and
+supports exact event and actor filters plus a bounded limit.
+
+```ts
+const info = await client.clusterInfo();
+const health = await client.clusterHealth();
+const { epoch } = await client.clusterPromote(1);
+const events = await client.adminAudit({ actor: "local:root", limit: 100 });
+```
+
+The native WebSocket watch is the primary realtime surface. For SSE
+consumers, `collectionStreamUrl` builds the URL and `collectionStream`
+creates an EventSource where the browser supports it (otherwise it returns
+`null`). Cookie authentication works same-origin; use the `?token=` fallback
+only over TLS because it places the token in the URL.
+
+```ts
+const url = client.collectionStreamUrl("posts", { group: "ui" });
+const stream = client.collectionStream("posts", { group: "ui" }, {
+  onChange: (doc) => console.log(doc),
+});
+stream?.close();
+```
