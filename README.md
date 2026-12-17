@@ -93,6 +93,24 @@ await client.indexCreate("people", "nationalId", ["nationalId"], undefined, {
 When the server is configured with `[embed]` (hakobackend.toml →
 external embed-srv), search by raw text instead of shipping vectors:
 
+## HQL
+
+`client.hql(script, params?, db?)` executes an engine HQL script through the
+gateway and resolves with the rows array. Statements are policy-gated
+server-side before execution (reads by List/Get slots, mutations by their
+write slots); field-scoped writes are refused — use the REST methods for
+field-controlled writes. `params` is a named object (`$name`) or a
+positional array (`$1`, `$2`, ...). Point reads use `FROM collection/id`;
+absent projected fields are omitted from rows rather than null-filled.
+
+```ts
+const rows = await client.hql(
+  "SELECT name, age FROM users WHERE age >= $min ORDER BY age DESC LIMIT 10",
+  { min: 18 },
+);
+await client.hql("INSERT INTO users ID $id VALUES {name: $name}", { id: "u3", name: "Carol" });
+```
+
 ```ts
 await client.vectorSearchText("notes", "emb", "quick brown fox", 10);
 await client.hybridSearchText("notes", "content", "quick fox", "emb", 10);
