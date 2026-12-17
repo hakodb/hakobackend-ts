@@ -893,6 +893,21 @@ export class HakoBackendClient {
   }
 
   /** Query plan introspection (#22): driver explain report as JSON. */
+  /** Engine HQL (#203): POST /api/hql {script, params?}. Statements are
+   * policy-gated server-side (reads by List/Get slots, mutations by their
+   * write slots, field-scoped writes refused). `params` is a named
+   * object ({name: value} for $name) or a positional array ($1, $2, ...).
+   * Resolves with the rows array [{id, ...fields}]. */
+  async hql(script: string, params?: Record<string, any> | any[], db?: string): Promise<any[]> {
+    const response = await this.fetchAuth(this.apiUrl('/api/hql', db).toString(), {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify(params === undefined ? { script } : { script, params })
+    });
+    if (!response.ok) await throwForStatus(response, 'Failed to execute HQL');
+    return response.json();
+  }
+
   async explain(collectionName: string, options?: Protocol.QueryOptions, db?: string): Promise<any> {
     const response = await this.fetchAuth(this.apiUrl(`/api/explain/${collectionName}`, db).toString(), {
       method: "POST",
