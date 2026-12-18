@@ -135,6 +135,30 @@ const client = new HakoBackendClient({ credentials: "include" });
 The option applies to every REST call (including auth endpoints and
 file uploads). Bearer-token flows are unaffected.
 
+## Reconnect signal (`onReconnect`)
+
+The live layer reconnects on its own: when the socket drops, the client
+waits a backoff (1s → 2s → 4s … capped at 10s) and re-subscribes every
+active watch. `onReconnect` tells the app when the feed is **back** — the
+signal fires after the new socket opened **and** the subscriptions were
+re-sent, so a UI can flip "reconnecting" to "live" without polling or
+guessing:
+
+```ts
+const off = client.onReconnect(({ attempt, delayMs, subscriptions }) => {
+  setLive(true);
+  console.log(`back after ${delayMs}ms, attempt ${attempt}, ${subscriptions} subscriptions`);
+});
+```
+
+`attempt` counts the reconnects since the last successful open (1 = the
+first reconnect after the drop), `delayMs` is the backoff that was waited,
+and `subscriptions` is how many watches were re-established.
+
+The very first connect is **not** a reconnect: the listener fires only
+after a drop. `onReconnect` returns the unsubscribe function, like
+`onIdentityChange`.
+
 ## Response shapes (the contract)
 
 Every response type is the server's own shape, measured against a live
@@ -166,7 +190,7 @@ change fails in this repo instead of in a consumer.
 | Query | legacy and word/text operators, presence/range ops, composite cursors, OR/NOT/elemMatch groups, `array-contains-all` and recursive `array-all` predicates, bulk patch/delete |
 | Indexes | simple/composite/FTS/vector/traverse index lifecycle, unique + sparse creation with backfill, `explain`, index/engine readiness |
 | Vector and graph | KNN, filtered and batch vector search, hybrid text/vector search (including server-side text embedding), graph traversal, simple paths, analysis, joins and schemas |
-| Realtime | native WebSocket watch with reconnect/resubscribe, SSE URL/subscription helpers, React hooks |
+| Realtime | native WebSocket watch with reconnect/resubscribe and an `onReconnect` signal, SSE URL/subscription helpers, React hooks |
 | Administration | engine stats/config/index readiness, collection lifecycle, backend config sections, policy evaluation, cluster info/health/promote, audit read |
 | Auth and identity | local register/login/refresh/logout/me, token sources and cookie credentials, account linking, password reset, email verification, GitHub login URL |
 

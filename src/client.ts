@@ -477,6 +477,22 @@ export class ElemMatchConstraint implements QueryConstraint {
 }
 
 /**
+ * What a reconnect reports to the client (#63).
+ *
+ * The signal fires **after** the new socket opened and the subscriptions
+ * were re-sent — the moment the live feed is back, not merely the moment
+ * a socket object exists.
+ */
+export interface ReconnectInfo {
+  /** The reconnect attempt (1 = the first reconnect after the drop). */
+  attempt: number;
+  /** The backoff that was waited before this attempt (ms). */
+  delayMs: number;
+  /** The subscriptions that were re-established on the new socket. */
+  subscriptions: number;
+}
+
+/**
  * Native-WebSocket connection manager (replaces socket.io).
  * Manual reconnect with backoff; resubscribes on open; per-key events.
  */
@@ -488,6 +504,12 @@ class ConnectionManager {
   private readonly silent: boolean;
   private isConnected: boolean = false;
   private reconnectDelay: number = 1000;
+  /** The reconnect attempts since the last successful open (0 = the
+   * first connect has not happened yet). */
+  private reconnectAttempt: number = 0;
+  /** The backoff the current attempt waits (ms). */
+  private pendingDelay: number = 0;
+  private reconnectListeners: Array<(info: ReconnectInfo) => void> = [];
   private closed: boolean = false;
 
   constructor(silent = false) {
@@ -509,10 +531,7 @@ class ConnectionManager {
       ws = new WebSocket(url);
     } catch {
       this.isConnected = false;
-      if (!this.closed) {
-        setTimeout(() => this.connect(), this.reconnectDelay);
-        this.reconnectDelay = Math.min(this.reconnectDelay * 2, 10000);
-      }
+      this.scheduleReconnect();
       return;
     }
     this.socket = ws;
@@ -522,6 +541,7 @@ class ConnectionManager {
       this.isConnected = true;
       this.reconnectDelay = 1000;
       this.resubscribe();
+      this.notifyReconnect();
     };
 
     ws.onmessage = (ev) => {
@@ -546,12 +566,57 @@ class ConnectionManager {
       this.isConnected = false;
       if (this.closed) return;
       if (!this.silent) console.warn(`[HakoBackend] Disconnected, retrying in ${this.reconnectDelay}ms`);
-      setTimeout(() => this.connect(), this.reconnectDelay);
-      this.reconnectDelay = Math.min(this.reconnectDelay * 2, 10000);
+      this.scheduleReconnect();
     };
 
     ws.onerror = () => {
       // onclose follows and drives the backoff.
+    };
+  }
+
+  /**
+   * Schedule the next reconnect attempt (#63): the attempt counter and the
+   * backoff that was waited are what `onReconnect` reports.
+   */
+  private scheduleReconnect() {
+    if (this.closed) return;
+    this.reconnectAttempt += 1;
+    this.pendingDelay = this.reconnectDelay;
+    setTimeout(() => this.connect(), this.reconnectDelay);
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 10000);
+  }
+
+  /**
+   * Tell the client the live feed is back (#63): the socket opened and the
+   * subscriptions were re-sent. The very first connect is not a reconnect
+   * and reports nothing.
+   */
+  private notifyReconnect() {
+    if (this.reconnectAttempt === 0) return;
+    const info: ReconnectInfo = {
+      attempt: this.reconnectAttempt,
+      delayMs: this.pendingDelay,
+      subscriptions: this.subscriptions.size,
+    };
+    this.reconnectAttempt = 0;
+    this.pendingDelay = 0;
+    // A listener that throws must not take the transport down.
+    this.reconnectListeners.slice().forEach((listener) => {
+      try {
+        listener(info);
+      } catch (err) {
+        if (!this.silent) console.warn('[HakoBackend] an onReconnect listener failed', err);
+      }
+    });
+  }
+
+  /**
+   * Notified after a reconnect (#63). Returns the unsubscribe function.
+   */
+  onReconnect(listener: (info: ReconnectInfo) => void): () => void {
+    this.reconnectListeners.push(listener);
+    return () => {
+      this.reconnectListeners = this.reconnectListeners.filter((l) => l !== listener);
     };
   }
 
@@ -836,6 +901,23 @@ export class HakoBackendClient {
     return () => {
       this.identityListeners = this.identityListeners.filter((l) => l !== listener);
     };
+  }
+
+  /**
+   * Notified after the socket reconnects and the subscriptions are
+   * re-established (#63) — the moment the live feed is back.
+   *
+   * The first connect is **not** a reconnect: the listener fires only
+   * after a drop. Returns the unsubscribe function.
+   *
+   * ```ts
+   * const off = client.onReconnect(({ attempt, delayMs, subscriptions }) => {
+   *   setLive(true); // attempt: 1 = the first reconnect after the drop
+   * });
+   * ```
+   */
+  onReconnect(listener: (info: ReconnectInfo) => void): () => void {
+    return this.connection.onReconnect(listener);
   }
 
   private get headers(): HeadersInit {
