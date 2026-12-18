@@ -1,6 +1,6 @@
 {
   "name": "@hakodb/backend",
-  "version": "0.4.10",
+  "version": "0.5.0",
   "description": "HakoBackend TypeScript client: Firestore-shaped API over the hakobackend HTTP + WebSocket wire protocol",
   "repository": {
     "type": "git",

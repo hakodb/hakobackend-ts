@@ -93,6 +93,16 @@ await client.indexCreate("people", "nationalId", ["nationalId"], undefined, {
 When the server is configured with `[embed]` (hakobackend.toml →
 external embed-srv), search by raw text instead of shipping vectors:
 
+```ts
+await client.vectorSearchText("notes", "emb", "quick brown fox", 10);
+await client.hybridSearchText("notes", "content", "quick fox", "emb", 10);
+```
+
+The server embeds once and dispatches through the usual vector lanes
+(400 when `[embed]` is unset, 502 when the embed service is down).
+The numeric `vectorSearch`/`hybridSearch` methods are unchanged for
+client-side embedders.
+
 ## HQL
 
 `client.hql(script, params?, db?)` executes an engine HQL script through the
@@ -111,16 +121,6 @@ const rows = await client.hql(
 await client.hql("INSERT INTO users ID $id VALUES {name: $name}", { id: "u3", name: "Carol" });
 ```
 
-```ts
-await client.vectorSearchText("notes", "emb", "quick brown fox", 10);
-await client.hybridSearchText("notes", "content", "quick fox", "emb", 10);
-```
-
-The server embeds once and dispatches through the usual vector lanes
-(400 when `[embed]` is unset, 502 when the embed service is down).
-The numeric `vectorSearch`/`hybridSearch` methods are unchanged for
-client-side embedders.
-
 ## Credentials (cookie-mode local auth)
 
 The local BFF (`register`/`login`/`refresh`/`me`) authenticates with
@@ -134,6 +134,29 @@ const client = new HakoBackendClient({ credentials: "include" });
 
 The option applies to every REST call (including auth endpoints and
 file uploads). Bearer-token flows are unaffected.
+
+## Response shapes (the contract)
+
+Every response type is the server's own shape, measured against a live
+server — not an assumption. The admin and engine surfaces return typed
+answers (`Protocol.ReloadResult`, `Protocol.AdminConfig`,
+`Protocol.EngineStats`, `Protocol.EffectiveConfig`,
+`Protocol.CollectionStats`, `Protocol.DropCollectionReport`, …).
+
+`reload()` is the one to know: the server has **no** `success` field. It
+answers `ok` plus the split between the config keys applied in place and
+the ones that need a restart:
+
+```ts
+const res = await client.reload();
+if (!res.ok) throw new Error(res.message);
+console.log(res.applied, res.requires_restart, res.watched);
+```
+
+The shapes are pinned by a generated fixture (`src/contract-shapes.fixture.ts`,
+measured by the opt-in live probe in `src/parity-live.test.ts`) and checked
+against the declared types by `src/contract-shapes.test.ts`, so a server-side
+change fails in this repo instead of in a consumer.
 
 ## Capability matrix
 
@@ -162,7 +185,7 @@ import { bindTokenSource } from "@hakodb/backend";
 const client = new HakoBackendClient();
 
 // Any auth system plugs in via a token source (Firebase, local, OIDC —
-/// the lib never imports an auth SDK):
+// the lib never imports an auth SDK):
 const unbind = bindTokenSource(client, {
   getToken: () => auth.currentUser?.getIdToken() ?? Promise.resolve(null),
   subscribe: (cb) => auth.onAuthStateChanged(() => cb()),

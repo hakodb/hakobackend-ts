@@ -75,6 +75,174 @@ export namespace Protocol {
     [key: string]: string;
   }
 
+  // --- The admin/engine contract shapes (#62).
+  //
+  // Every shape below was measured against a live server (the shape
+  // fixture in contract-shapes.fixture.ts pins them), not assumed. The
+  // server is the authority: when it changes, the fixture fails here
+  // instead of in a consumer.
+
+  /** The hot-reload answer (POST /api/admin/reload).
+   *
+   * The server has **no** `success` field — it answers `ok` plus the
+   * applied / requires_restart split. A `success` key was never sent,
+   * so it is not invented here for compatibility. */
+  export interface ReloadResult {
+    ok: boolean;
+    /** "reload ok: driver=… data=… auth=…" */
+    message: string;
+    /** The config keys applied in place (sorted). */
+    applied: string[];
+    /** The config keys that need a restart to take effect (sorted). */
+    requires_restart: string[];
+    /** The config/policy files watched for changes. */
+    watched: string[];
+  }
+
+  /** The admin config snapshot (GET /api/admin/config): the redacted
+   * config plus the secret *presence* — never a secret itself. */
+  export interface AdminConfig {
+    config_path: string;
+    /** "file+flags" | "default+flags". */
+    source: string;
+    /** The redacted config snapshot (driver/config dependent). */
+    config: Record<string, unknown>;
+    secrets: {
+      /** How many service keys are configured. */
+      service_keys: number;
+      /** "[set]" | "[unset]". */
+      file_sign_secret: string;
+      /** "[set]" | "[unset]". */
+      local_jwt_secret: string;
+    };
+  }
+
+  /** The engine stats envelope (GET /api/admin/engine/stats). The inner
+   * map is driver-specific. */
+  export interface EngineStats {
+    stats: Record<string, unknown>;
+  }
+
+  /** The resolved engine config (GET /api/admin/engine/effective-config).
+   *
+   * Driver-specific: the hako engine's keys are named, every other key
+   * passes through as unknown. */
+  export interface EffectiveConfig {
+    stats?: Record<string, unknown>;
+    index_defs?: unknown[];
+    indexes_ready?: boolean;
+    maintenance?: Record<string, unknown>;
+    quiescence?: Record<string, unknown>;
+    compression?: Record<string, unknown>;
+    [key: string]: unknown;
+  }
+
+  /** The per-collection accounting snapshot
+   * (GET /api/admin/collection-stats). */
+  export interface CollectionStats {
+    collection: string;
+    /** The live (non-tombstoned) documents in the RAM index. */
+    doc_count: number;
+    /** The shard's tracked inlined bytes. */
+    live_bytes: number;
+    /** Every file under the shard directory (segments + WAL + blobs). */
+    total_bytes: number;
+    segment_count: number;
+    wal_bytes: number;
+    blob_bytes: number;
+    tombstone_count: number;
+    /** Lazy residency: parked on disk, absent from the shard map. */
+    unloaded: boolean;
+  }
+
+  /** The `{success: true}` answer (compact / vacuum / flush). */
+  export interface SuccessResult {
+    success: boolean;
+  }
+
+  /** The backup answer (POST /api/admin/backup): where the copy landed. */
+  export interface BackupResult extends SuccessResult {
+    dest: string;
+  }
+
+  /** The drop-collection report (POST /api/admin/collection/drop). */
+  export interface DropCollectionReport {
+    /** The live docs that existed at drop time. */
+    docs_removed: number;
+    /** The on-disk bytes the shard directory held when it was unlinked. */
+    bytes_reclaimed: number;
+    /** The dropped collection name(s); empty when it did not exist. */
+    collections_dropped: string[];
+  }
+
+  /** The rename-collection report (POST /api/admin/collection/rename). */
+  export interface RenameCollectionReport {
+    /** The moved document count. */
+    moved: number;
+  }
+
+  /** The `__backend` section write answer (PUT /api/admin/backend/{section}). */
+  export interface BackendSectionWrite {
+    /** The section that was stored ("policy" | "aliases" | "service"). */
+    stored: string;
+    /** The database the section was stored in. */
+    db: string;
+    /** How to apply it: "POST /api/admin/reload". */
+    apply: string;
+  }
+
+  /** The `__backend` section delete answer
+   * (DELETE /api/admin/backend/{section}). */
+  export interface BackendSectionDelete {
+    /** The section that was removed. */
+    removed: string;
+    db: string;
+    apply: string;
+  }
+
+  /** One index definition (GET /api/indexes). */
+  export interface IndexDefinition {
+    name: string;
+    /** "simple" | "composite" | "fts" | "vector" | "traverse". */
+    kind: string;
+    fields: string[];
+    unique: boolean;
+    sparse: boolean;
+  }
+
+  /** The index-create answer (POST /api/indexes). */
+  export interface IndexCreateResult extends SuccessResult {
+    index: IndexDefinition;
+  }
+
+  /** The flat aggregate answer: one entry per aggregation, keyed by
+   * `{type}_{field}` (`count_count` for a count). */
+  export type AggregateFlat = Record<string, number>;
+
+  /** One grouped-aggregate row (the `group_by` form): the group key
+   * plus the aggregation values. */
+  export interface AggregateRow {
+    /** The group value (null for a present-null group). */
+    key: string | number | boolean | null;
+    [aggregation: string]: unknown;
+  }
+
+  /** The aggregate answer: the server's payload plus the count shortcut. */
+  export interface AggregateResult<T = AggregateFlat> {
+    /** The server's raw aggregate payload. */
+    data(): T;
+    /** The count shortcut: `count_count` (the server's key for a count
+     * aggregation) or `count` from an older engine. */
+    count: number;
+  }
+
+  /** One HQL result row (POST /api/hql): the document's fields plus its
+   * id and the server's timestamps. */
+  export interface HqlRow {
+    id: string;
+    [field: string]: any;
+  }
+
   export interface ElemMatch {
     field: string;
     filters: QueryFilter[];
@@ -898,7 +1066,7 @@ export class HakoBackendClient {
    * write slots, field-scoped writes refused). `params` is a named
    * object ({name: value} for $name) or a positional array ($1, $2, ...).
    * Resolves with the rows array [{id, ...fields}]. */
-  async hql(script: string, params?: Record<string, any> | any[], db?: string): Promise<any[]> {
+  async hql(script: string, params?: Record<string, any> | any[], db?: string): Promise<Protocol.HqlRow[]> {
     const response = await this.fetchAuth(this.apiUrl('/api/hql', db).toString(), {
       method: "POST",
       headers: this.headers,
@@ -969,7 +1137,7 @@ export class HakoBackendClient {
     return response.json();
   }
 
-  async indexCreate(collectionName: string, indexName: string, fields: string[], db?: string, opts?: { kind?: 'simple' | 'composite' | 'fts'; unique?: boolean; sparse?: boolean }) {
+  async indexCreate(collectionName: string, indexName: string, fields: string[], db?: string, opts?: { kind?: 'simple' | 'composite' | 'fts'; unique?: boolean; sparse?: boolean }): Promise<Protocol.IndexCreateResult> {
     const response = await this.fetchAuth(this.apiUrl('/api/indexes', db).toString(), {
       method: "POST",
       headers: this.headers,
@@ -980,7 +1148,7 @@ export class HakoBackendClient {
   }
 
   /** List indexes on a collection (all kinds: simple/composite/fts/vector/traverse). */
-  async listIndexes(collectionName: string, db?: string): Promise<any[]> {
+  async listIndexes(collectionName: string, db?: string): Promise<Protocol.IndexDefinition[]> {
     const url = this.apiUrl('/api/indexes', db);
     url.searchParams.set('collection', collectionName);
     const response = await this.fetchAuth(url.toString(), { headers: this.headers });
@@ -1326,34 +1494,34 @@ export class HakoBackendClient {
     return result;
   }
 
-  async getCountFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, db?: string) {
+  async getCountFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, db?: string): Promise<Protocol.AggregateResult> {
     return this.aggregate(q, [{ type: 'count' }], db);
   }
 
-  async getSumFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string) {
+  async getSumFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string): Promise<Protocol.AggregateResult> {
     return this.aggregate(q, [{ type: 'sum', field }], db);
   }
 
-  async getAverageFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string) {
+  async getAverageFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string): Promise<Protocol.AggregateResult> {
     return this.aggregate(q, [{ type: 'avg', field }], db);
   }
 
-  async getMinFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string) {
+  async getMinFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string): Promise<Protocol.AggregateResult> {
     return this.aggregate(q, [{ type: 'min', field }], db);
   }
 
-  async getMaxFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string) {
+  async getMaxFromServer<T = DocumentData>(q: Query<T> | CollectionReference<T>, field: string, db?: string): Promise<Protocol.AggregateResult> {
     return this.aggregate(q, [{ type: 'max', field }], db);
   }
 
   /** Grouped aggregation (#22): rows `[{key, <agg>: value}]`; docs absent
    * the group field are excluded, present-null groups under key null. */
-  async groupByAggregate<T = DocumentData>(q: Query<T> | CollectionReference<T>, groupField: string, aggregations: Array<{ type: string; field?: string; alias?: string }>, db?: string): Promise<any[]> {
+  async groupByAggregate<T = DocumentData>(q: Query<T> | CollectionReference<T>, groupField: string, aggregations: Array<{ type: string; field?: string; alias?: string }>, db?: string): Promise<Protocol.AggregateRow[]> {
     const res = await this.aggregate(q, aggregations, db, groupField);
-    return res.data();
+    return res.data() as unknown as Protocol.AggregateRow[];
   }
 
-  private async aggregate<T = DocumentData>(q: Query<T> | CollectionReference<T>, aggregations: any[], db?: string, groupBy?: string) {
+  private async aggregate<T = DocumentData>(q: Query<T> | CollectionReference<T>, aggregations: any[], db?: string, groupBy?: string): Promise<Protocol.AggregateResult<any>> {
     const queryObj = q instanceof CollectionReference ? new Query<T>(q) : q;
     const options = queryObj.buildOptions();
 
@@ -1701,14 +1869,14 @@ export class HakoBackendClient {
 
   /** Effective config snapshot (paths, public config, secret presence). */
   /** Engine-wide stats map (driver-specific keys). Admin-gated server-side. */
-  async engineStats(db?: string): Promise<any> {
+  async engineStats(db?: string): Promise<Protocol.EngineStats> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/engine/stats', db).toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch engine stats');
     return response.json();
   }
 
   /** Resolved engine configuration (driver-specific shape). */
-  async effectiveConfig(db?: string): Promise<any> {
+  async effectiveConfig(db?: string): Promise<Protocol.EffectiveConfig> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/engine/effective-config', db).toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch effective config');
     return response.json();
@@ -1802,7 +1970,7 @@ export class HakoBackendClient {
   }
 
   /** Per-collection size/accounting snapshot. */
-  async collectionStats(collectionName: string, db?: string): Promise<any> {
+  async collectionStats(collectionName: string, db?: string): Promise<Protocol.CollectionStats> {
     const url = this.apiUrl('/api/admin/collection-stats', db);
     url.searchParams.set('collection', collectionName);
     const response = await this.fetchAuth(url.toString(), { headers: this.headers });
@@ -1811,7 +1979,7 @@ export class HakoBackendClient {
   }
 
   /** Drop a collection entirely (admin). Returns the engine report. */
-  async dropCollection(collectionName: string, db?: string): Promise<any> {
+  async dropCollection(collectionName: string, db?: string): Promise<Protocol.DropCollectionReport> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/collection/drop', db).toString(), {
       method: 'POST',
       headers: this.headers,
@@ -1821,8 +1989,8 @@ export class HakoBackendClient {
     return response.json();
   }
 
-  /** Rename a collection (admin). Returns {moved}. */
-  async renameCollection(collectionName: string, newName: string, db?: string): Promise<any> {
+  /** Rename a collection (admin). Returns the moved document count. */
+  async renameCollection(collectionName: string, newName: string, db?: string): Promise<Protocol.RenameCollectionReport> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/collection/rename', db).toString(), {
       method: 'POST',
       headers: this.headers,
@@ -1847,7 +2015,7 @@ export class HakoBackendClient {
    * Backup the whole engine database to a server-side path (admin).
    * `dest` must sit OUTSIDE the data dir (backup copies the root tree).
    */
-  async backup(dest: string, db?: string): Promise<any> {
+  async backup(dest: string, db?: string): Promise<Protocol.BackupResult> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/backup', db).toString(), {
       method: 'POST',
       headers: this.headers,
@@ -1858,7 +2026,7 @@ export class HakoBackendClient {
   }
 
   /** Compact engine storage (whole engine, or one collection). */
-  async compact(collectionName?: string, db?: string): Promise<any> {
+  async compact(collectionName?: string, db?: string): Promise<Protocol.SuccessResult> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/compact', db).toString(), {
       method: 'POST',
       headers: this.headers,
@@ -1869,7 +2037,7 @@ export class HakoBackendClient {
   }
 
   /** Vacuum one collection (admin). */
-  async vacuum(collectionName: string, db?: string): Promise<any> {
+  async vacuum(collectionName: string, db?: string): Promise<Protocol.SuccessResult> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/vacuum', db).toString(), {
       method: 'POST',
       headers: this.headers,
@@ -1880,7 +2048,7 @@ export class HakoBackendClient {
   }
 
   /** Flush engine buffers to disk (admin). */
-  async flush(db?: string): Promise<any> {
+  async flush(db?: string): Promise<Protocol.SuccessResult> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/flush', db).toString(), {
       method: 'POST',
       headers: this.headers
@@ -1889,7 +2057,9 @@ export class HakoBackendClient {
     return response.json();
   }
 
-  async adminConfig(): Promise<any> {
+  /** The admin config snapshot: the redacted config + the secret
+   * presence (never a secret itself). */
+  async adminConfig(): Promise<Protocol.AdminConfig> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/config').toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch admin config');
     return response.json();
@@ -1935,7 +2105,7 @@ export class HakoBackendClient {
   /** Write one `__backend` config section (validated at write time).
    * policy: `{ toml }`; aliases: `{ decl: [...] }`; service: `{ keys }`.
    * Apply afterwards with reload(). */
-  async putBackendSection(section: 'policy' | 'aliases' | 'service', doc: DocumentData, db?: string) {
+  async putBackendSection(section: 'policy' | 'aliases' | 'service', doc: DocumentData, db?: string): Promise<Protocol.BackendSectionWrite> {
     const response = await this.fetchAuth(this.apiUrl(`/api/admin/backend/${section}`, db).toString(), {
       method: 'PUT',
       headers: this.headers,
@@ -1947,7 +2117,7 @@ export class HakoBackendClient {
 
   /** Roll back one `__backend` config section: the next reload falls back
    * to the config file's value for that section. */
-  async deleteBackendSection(section: 'policy' | 'aliases' | 'service', db?: string) {
+  async deleteBackendSection(section: 'policy' | 'aliases' | 'service', db?: string): Promise<Protocol.BackendSectionDelete> {
     const response = await this.fetchAuth(this.apiUrl(`/api/admin/backend/${section}`, db).toString(), {
       method: 'DELETE',
       headers: this.headers
@@ -1957,8 +2127,11 @@ export class HakoBackendClient {
   }
 
   /** Hot-reload: applies `__backend` sections over the config file.
-   * Failure = 400 with the old config fully retained. */
-  async reload(): Promise<{ success: boolean }> {
+   *
+   * Failure = 400 with the old config fully retained. The answer splits
+   * the changed config keys into the ones applied in place and the ones
+   * that need a restart. */
+  async reload(): Promise<Protocol.ReloadResult> {
     const response = await this.fetchAuth(this.apiUrl('/api/admin/reload').toString(), {
       method: 'POST',
       headers: this.headers
