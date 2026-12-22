@@ -116,3 +116,25 @@ describe('engine admin (#23)', () => {
     }
   });
 });
+
+describe('admin user attrs (#249)', () => {
+  it('PATCHes /api/admin/users/{id}/attrs with the attrs body', async () => {
+    const client = new HakoBackendClient();
+    try {
+      const calls = stubFetch({ uid: 'local:alice', attrs: { role: 'admin' } });
+      const res = await client.adminSetUserAttrs('alice', { role: 'admin' });
+      expect(res).toEqual({ uid: 'local:alice', attrs: { role: 'admin' } });
+      const u = new URL(calls[0].url);
+      expect(u.pathname).toBe('/api/admin/users/alice/attrs');
+      expect(calls[0].init.method).toBe('PATCH');
+      expect(JSON.parse(calls[0].init.body)).toEqual({ role: 'admin' });
+      // uid-form id and a clearing empty string pass through untouched
+      // (apiUrl percent-encodes the colon; the server decodes it).
+      await client.adminSetUserAttrs('local:alice', { role: '' });
+      expect(new URL(calls[1].url).pathname).toBe('/api/admin/users/local%3Aalice/attrs');
+      expect(JSON.parse(calls[1].init.body)).toEqual({ role: '' });
+    } finally {
+      client.dispose();
+    }
+  });
+});

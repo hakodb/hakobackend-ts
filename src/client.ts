@@ -75,6 +75,13 @@ export namespace Protocol {
     [key: string]: string;
   }
 
+  /** Privileged attr update answer (#249): the target uid and the
+   * applied attrs echo (empty string = cleared). */
+  export interface UserAttrsResult {
+    uid: string;
+    attrs: Record<string, string>;
+  }
+
   // --- The admin/engine contract shapes (#62).
   //
   // Every shape below was measured against a live server (the shape
@@ -2010,6 +2017,23 @@ export class HakoBackendClient {
     if (opts?.limit !== undefined) url.searchParams.set('limit', String(opts.limit));
     const response = await this.fetchAuth(url.toString(), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch audit entries');
+    return response.json();
+  }
+
+  /** Privileged user-attribute update (#249): set/clear allowlisted
+   * `[identity].attrs` fields on a local user doc (promotion without
+   * offline edits). Admin-gated server-side (`admin_uids`); only
+   * allowlisted fields are writable and `password_hash` never is.
+   * Empty string / null clears the claim; claims land at the target's
+   * next login/refresh. `id` is the raw local user id or the
+   * `local:`-prefixed uid. */
+  async adminSetUserAttrs(id: string, attrs: Record<string, string | null>, db?: string): Promise<Protocol.UserAttrsResult> {
+    const response = await this.fetchAuth(this.apiUrl(`/api/admin/users/${id}/attrs`, db).toString(), {
+      method: 'PATCH',
+      headers: this.headers,
+      body: JSON.stringify(attrs),
+    });
+    if (!response.ok) await throwForStatus(response, `Failed to update attrs for user ${id}`);
     return response.json();
   }
 
