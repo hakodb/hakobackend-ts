@@ -281,6 +281,12 @@ export namespace Protocol {
     startAfter?: any;
     endAt?: any;
     endBefore?: any;
+    /** Engine 0.26.10 index hints (#257): prefer this index name.
+     * Honored on hako/cluster drivers; ignored elsewhere. */
+    use_index?: string;
+    /** Engine 0.26.10 index hints (#257): require this index name;
+     * drivers that cannot honor it fail closed server-side. */
+    require_index?: string;
   }
 
   export interface ChangeEvent {
@@ -411,6 +417,25 @@ export class LimitConstraint implements QueryConstraint {
   constructor(private n: number) {}
   apply(options: Protocol.QueryOptions) {
     options.limit = this.n;
+  }
+}
+
+/** Planner index hint (#257, engine 0.26.10): prefer the named index. */
+export class UseIndexConstraint implements QueryConstraint {
+  readonly type = 'use_index';
+  constructor(private index: string) {}
+  apply(options: Protocol.QueryOptions) {
+    options.use_index = this.index;
+  }
+}
+
+/** Planner index hint (#257, engine 0.26.10): require the named index;
+ * unsupported drivers reject the query instead of ignoring it. */
+export class RequireIndexConstraint implements QueryConstraint {
+  readonly type = 'require_index';
+  constructor(private index: string) {}
+  apply(options: Protocol.QueryOptions) {
+    options.require_index = this.index;
   }
 }
 
