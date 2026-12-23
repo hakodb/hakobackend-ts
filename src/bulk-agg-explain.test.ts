@@ -68,16 +68,17 @@ describe('aggregates min/max/groupBy (#22)', () => {
   it('groupByAggregate sends group_by and returns the rows array', async () => {
     const client = new HakoBackendClient();
     try {
-      const rows = [{ key: 'x', count: 2, sum_age: 40 }, { key: null, count: 1, sum_age: 7 }];
+      const rows = [{ key: 'x', count: 2, sum_age: 40, count_distinct_age: 2 }, { key: null, count: 1, sum_age: 7, count_distinct_age: 1 }];
       const calls = stubFetch(rows);
       const res = await client.groupByAggregate(client.collection('people'), 'cat', [
         { type: 'count' },
         { type: 'sum', field: 'age' },
+        { type: 'count_distinct', field: 'age' },
       ]);
       expect(res).toEqual(rows);
       const body = JSON.parse(calls[0].init.body);
       expect(body.group_by).toBe('cat');
-      expect(body.aggregations).toEqual([{ type: 'count' }, { type: 'sum', field: 'age' }]);
+      expect(body.aggregations).toEqual([{ type: 'count' }, { type: 'sum', field: 'age' }, { type: 'count_distinct', field: 'age' }]);
     } finally {
       client.dispose();
     }

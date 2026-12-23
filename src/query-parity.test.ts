@@ -5,10 +5,12 @@ import {
   HakoBackendClient,
   LimitConstraint,
   NotGroupConstraint,
+  RequireIndexConstraint,
   OffsetConstraint,
   OrGroupConstraint,
   OrderByConstraint,
   Query,
+  UseIndexConstraint,
   WhereConstraint,
 } from './client';
 
@@ -96,6 +98,24 @@ describe('query parity (#20)', () => {
         { field: 'age', direction: 'asc' },
         { field: 'name', direction: 'desc' },
       ]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it('passes index hints through verbatim (#257)', async () => {
+    const client = new HakoBackendClient();
+    try {
+      const calls = stubFetch([]);
+      const q = new Query(client.collection('m'), [
+        new WhereConstraint('a', '==', 1),
+        new UseIndexConstraint('idx_a'),
+        new RequireIndexConstraint('idx_a'),
+      ]);
+      await client.getDocs(q);
+      const opts = optionsOf(calls[0]);
+      expect(opts.use_index).toBe('idx_a');
+      expect(opts.require_index).toBe('idx_a');
     } finally {
       client.dispose();
     }
