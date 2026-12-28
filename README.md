@@ -233,6 +233,34 @@ function Posts() {
 `{ data, loading, error, snapshot }`. Concurrent identical subscriptions
 share one bootstrap fetch.
 
+### Local sessions with rotating refresh tokens (opt-in)
+
+Browser apps on the gateway's local issuer with
+`local_token_response = true` get a short-lived access JWT plus a
+rotating refresh token. `createLocalSessionManager` owns that pair for
+you — proactive refresh before expiry, single-flight rotation within a
+tab, and a lease so only one tab ever presents a refresh token (others
+adopt the rotated pair) — without weakening the server's reuse-detection:
+
+```ts
+import { createLocalSessionManager } from "@hakodb/backend";
+
+const session = createLocalSessionManager({
+  client,
+  initial: loginResponse, // { access_token, refresh_token, expires_in }
+  onExpired: () => showLoginScreen(),
+});
+const unbind = bindTokenSource(client, session.tokenSource);
+// Writes after a long-idle dashboard: retry once after a forced refresh.
+await session.retryOn403(() => client.doc("banners/b1").set(data));
+```
+
+The manager is a `TokenSource`, so it composes with `bindTokenSource`
+unchanged; storage defaults to localStorage and can be overridden with a
+`SessionStorageAdapter`. See `src/local-session.ts` for the contract,
+including the one residual risk inherent to rotation (a tab dying
+between server rotation and local persist).
+
 ## Auth actions and administration
 
 Account linking is explicit and performed while authenticated as the target
