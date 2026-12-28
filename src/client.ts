@@ -734,8 +734,14 @@ async function throwForStatus(response: Response, fallback: string): Promise<nev
   } catch {
     // non-JSON body: keep the fallback.
   }
-  if (response.status === 403) throw new Error(`Permission denied by security rules (${detail})`);
-  throw new Error(`${fallback} (HTTP ${response.status}: ${detail})`);
+  // #74: carry the HTTP status on the thrown error (additive — message
+  // shapes are unchanged) so callers can branch on 401/403 programmatically
+  // instead of matching message text (local-session retry/expiry logic).
+  const err = response.status === 403
+    ? new Error(`Permission denied by security rules (${detail})`)
+    : new Error(`${fallback} (HTTP ${response.status}: ${detail})`);
+  (err as Error & { status?: number }).status = response.status;
+  throw err;
 }
 
 /**
