@@ -60,7 +60,11 @@ export interface LocalSessionManagerOptions {
   initial?: LocalSessionIssuance;
   /** Token persistence. Default: localStorage-backed (memory fallback). */
   storage?: SessionStorageAdapter;
-  /** Storage key for the default adapter. Default `hakodb.localSession.v1`. */
+  /**
+   * Storage key for the default adapter. Default `hakodb.localSession.v1`,
+   * namespaced per backend (`…:<name|origin>`) when the client targets a
+   * non-default backend (#76).
+   */
   storageKey?: string;
   /** Fired whenever the pair changes (initial adoption, rotation, cross-tab adoption). */
   onTokens?: (tokens: LocalSessionTokens) => void;
@@ -181,12 +185,19 @@ export function createLocalSessionManager(opts: LocalSessionManagerOptions): Loc
   const {
     client,
     initial,
-    storageKey = DEFAULT_STORAGE_KEY,
     onTokens,
     onExpired,
     refreshLeadSec = 120,
     checkIntervalMs = 60_000,
   } = opts;
+  // #76: default storage key is namespaced per backend (discovery name or
+  // explicit-baseUrl origin) so rotating pairs for different backends can
+  // never cross-contaminate. Env-default clients keep the plain key.
+  const storageNamespace =
+    typeof client.sessionStorageNamespace === 'function' ? client.sessionStorageNamespace() : '';
+  const storageKey =
+    opts.storageKey ??
+    (storageNamespace ? `${DEFAULT_STORAGE_KEY}:${storageNamespace}` : DEFAULT_STORAGE_KEY);
   const fallback = defaultStorage(storageKey);
   const storage = opts.storage ?? fallback.adapter;
   // The cross-tab lease lives in localStorage itself, so it only
@@ -334,7 +345,25 @@ export function createLocalSessionManager(opts: LocalSessionManagerOptions): Loc
     } catch {
       loaded = null;
     }
-    if (loaded) adopt(loaded, false);
+    if (loaded) {
+      adopt(loaded, false);
+      return;
+    }
+    // #76 legacy fallback (default adapter only): a pair stored under the
+    // plain pre-namespacing key is adopted once and re-persisted under the
+    // namespaced key, so adopting a per-backend `baseUrl` does not orphan
+    // the existing session. The legacy copy is left in place.
+    if (!opts.storage && storageKey !== DEFAULT_STORAGE_KEY && typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem(DEFAULT_STORAGE_KEY);
+        const legacy = raw ? (JSON.parse(raw) as LocalSessionTokens) : null;
+        if (legacy && typeof legacy.accessToken === 'string' && typeof legacy.refreshToken === 'string') {
+          adopt(legacy, true);
+        }
+      } catch {
+        // no legible legacy pair — stay sessionless
+      }
+    }
   }
 
   async function tick(): Promise<void> {

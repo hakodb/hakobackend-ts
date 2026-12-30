@@ -10,18 +10,40 @@ import { hydrateTimestamps } from "./hydrate";
 import { watchSnapshot } from "./watch";
 import type { SnapshotHost } from "./watch";
 
-const BACKEND_URL = (() => {
-  // Vite apps: VITE_BACKEND_URL is inlined at build time.
-  const viteUrl = (import.meta as any)?.env?.VITE_BACKEND_URL as string | undefined;
-  if (viteUrl) return viteUrl.replace(/\/+$/, "");
-  // Next.js apps: NEXT_PUBLIC_* is inlined at build time (guarded so Vite
-  // bundles never reference `process` at runtime).
-  const nextUrl = typeof process !== "undefined" ? (process.env?.NEXT_PUBLIC_BACKEND_URL as string | undefined) : undefined;
-  if (nextUrl) return nextUrl.replace(/\/+$/, "");
-  return "";
-})();
+/**
+ * Named-backend discovery (#76): env vars `VITE_<NAME>_BACKEND_URL` /
+ * `NEXT_PUBLIC_<NAME>_BACKEND_URL` register additional backends next to
+ * the main one (`VITE_BACKEND_URL` / `NEXT_PUBLIC_BACKEND_URL`, aliased
+ * `main`). Pure over a merged env record so it is unit-testable without
+ * bundler magic. Names are lowercased; junk/empty entries are ignored.
+ */
+export function discoverBackendUrls(
+  env: Record<string, string | undefined>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  const main = env.VITE_BACKEND_URL || env.NEXT_PUBLIC_BACKEND_URL;
+  if (main) out.main = main.replace(/\/+$/, "");
+  for (const key of Object.keys(env)) {
+    const m = /^(?:VITE|NEXT_PUBLIC)_(.+)_BACKEND_URL$/.exec(key);
+    if (!m) continue;
+    const url = env[key];
+    if (!url) continue;
+    const name = m[1].toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]*$/.test(name)) continue;
+    out[name] = url.replace(/\/+$/, "");
+  }
+  return out;
+}
 
-const WS_URL = BACKEND_URL.replace(/^http/, "ws");
+// Vite apps inline `import.meta.env` at build time; Next.js apps inline
+// `NEXT_PUBLIC_*` process.env (guarded so Vite bundles never reference
+// `process` at runtime).
+const DISCOVERED_BACKENDS: Record<string, string> = discoverBackendUrls({
+  ...(((import.meta as any)?.env as Record<string, string | undefined> | undefined) ?? {}),
+  ...(typeof process !== "undefined" ? ((process.env ?? {}) as Record<string, string | undefined>) : {}),
+});
+
+const BACKEND_URL = DISCOVERED_BACKENDS.main ?? "";
 
 /**
  * Protocol definitions for backend communication
@@ -543,9 +565,12 @@ class ConnectionManager {
   private pendingDelay: number = 0;
   private reconnectListeners: Array<(info: ReconnectInfo) => void> = [];
   private closed: boolean = false;
+  /** #76: this socket's base (`ws(s)://…`), derived from the owning client's URL. */
+  private readonly wsBase: string;
 
-  constructor(silent = false) {
+  constructor(silent = false, wsBase = '') {
     this.silent = silent;
+    this.wsBase = wsBase;
     this.connect();
   }
 
@@ -554,7 +579,7 @@ class ConnectionManager {
     // No ?token= in the URL (#42 M1): the bearer would land in proxy/
     // server logs. The server accepts per-subscribe frame tokens (sent
     // in subscribe/resubscribe below) and cookie/header upgrade auth.
-    const url = `${WS_URL}/ws`;
+    const url = `${this.wsBase}/ws`;
     // ponytail: guard the constructor (not just the callbacks) — an empty
     // base URL (tests, SSR, misconfig) throws synchronously here, which
     // used to crash module scope. Degrade to disconnected + backoff.
@@ -861,15 +886,77 @@ export class HakoBackendClient {
   defaultDatabase = 'default';
 
   private readonly credentialsMode: RequestCredentials;
+  private readonly silentMode: boolean;
+  private readonly explicitBaseUrl: boolean;
+  private namedBackends = new Map<string, HakoBackendClient>();
+  private _backendName?: string;
+
+  /**
+   * Effective backend origin for this instance (#76): the explicit
+   * `baseUrl` option, else the env-discovered main backend, else ''.
+   * REST, WS, and auth endpoints all derive from it.
+   */
+  readonly baseUrl: string;
+
+  /** Discovery name when minted via `backend(name)`; undefined for direct instances. */
+  get backendName(): string | undefined {
+    return this._backendName;
+  }
 
   /**
    * `credentials` rides every REST call (#24): "same-origin" (default,
    * browser default) or "include" for cookie-mode local auth against a
    * cross-origin backend URL. WS identity is unaffected (token frames).
+   *
+   * `baseUrl` (#76) points this instance at a specific backend (main
+   * env default when omitted) — the seam for one app talking to several
+   * backends; see `backend(name)` for env-discovered ones.
    */
-  constructor(opts?: { credentials?: RequestCredentials; silent?: boolean }) {
+  constructor(opts?: { credentials?: RequestCredentials; silent?: boolean; baseUrl?: string }) {
     this.credentialsMode = opts?.credentials ?? 'same-origin';
-    this.connection = new ConnectionManager(opts?.silent ?? false);
+    this.silentMode = opts?.silent ?? false;
+    this.explicitBaseUrl = !!opts?.baseUrl;
+    this.baseUrl = opts?.baseUrl ? opts.baseUrl.replace(/\/+$/, '') : BACKEND_URL;
+    this.connection = new ConnectionManager(this.silentMode, this.baseUrl.replace(/^http/, 'ws'));
+  }
+
+  /**
+   * Namespace for per-backend session storage (#76): the discovery name
+   * for `backend(name)` handles, else the explicit-`baseUrl` origin,
+   * else '' (plain default key — env-default apps are unchanged).
+   */
+  sessionStorageNamespace(): string {
+    if (this._backendName) return this._backendName;
+    if (this.explicitBaseUrl && this.baseUrl) {
+      try {
+        return new URL(this.baseUrl).origin;
+      } catch {
+        return this.baseUrl;
+      }
+    }
+    return '';
+  }
+
+  /**
+   * Handle for an env-discovered named backend (#76): a full client
+   * bound to that backend's URL (own identity/socket; credentials mode
+   * inherited), cached per name. `main`/`default` return this client.
+   * Unknown names throw, listing the known ones.
+   */
+  backend(name: string): HakoBackendClient {
+    const key = name.toLowerCase();
+    if (key === 'main' || key === 'default') return this;
+    const cached = this.namedBackends.get(key);
+    if (cached) return cached;
+    const url = DISCOVERED_BACKENDS[key];
+    if (!url) {
+      const known = [...new Set(['main', ...Object.keys(DISCOVERED_BACKENDS)])].join(', ');
+      throw new Error(`unknown backend "${name}" (known backends: ${known})`);
+    }
+    const child = new HakoBackendClient({ baseUrl: url, credentials: this.credentialsMode, silent: this.silentMode });
+    child._backendName = key;
+    this.namedBackends.set(key, child);
+    return child;
   }
 
   /** Single fetch seam: applies the credentials mode to every call. */
@@ -888,14 +975,14 @@ export class HakoBackendClient {
    */
   private apiUrl(path: string, db?: string): URL {
     const name = db ?? this.defaultDatabase;
-    return buildApiUrl(BACKEND_URL || 'http://localhost', path, name);
+    return buildApiUrl(this.baseUrl || 'http://localhost', path, name);
   }
 
   /** Origin of the configured backend (#42 M2): the fetch interceptor
    * scopes bearer attachment to same-origin or this origin. */
   backendOrigin(): string {
     try {
-      return new URL(this.baseUrl('/')).origin;
+      return new URL(this.absUrl('/')).origin;
     } catch {
       return '';
     }
@@ -903,8 +990,8 @@ export class HakoBackendClient {
 
   /** Absolute URL for non-`?db=` endpoints (auth/health): same localhost
    * fallback as apiUrl so an unset backend URL never throws Invalid URL. */
-  private baseUrl(path: string): string {
-    return new URL(path, BACKEND_URL || 'http://localhost').toString();
+  private absUrl(path: string): string {
+    return new URL(path, this.baseUrl || 'http://localhost').toString();
   }
 
   /** Effective db: explicit override ?? reference db ?? client default. */
@@ -1771,7 +1858,7 @@ export class HakoBackendClient {
   }
 
   async getSystemInfo(): Promise<{ status: string; type: string }> {
-    const response = await this.fetchAuth(this.baseUrl('/api/health'));
+    const response = await this.fetchAuth(this.absUrl('/api/health'));
     if (!response.ok) await throwForStatus(response, 'Failed to fetch system info');
     const body = await response.json();
     // hakobackend reports `{status, db}`; legacy callers read `.type`.
@@ -1782,7 +1869,7 @@ export class HakoBackendClient {
    * Never throws (a probe must not crash its caller). */
   async ready(): Promise<boolean> {
     try {
-      const response = await fetch(this.baseUrl('/api/ready').toString());
+      const response = await fetch(this.absUrl('/api/ready').toString());
       if (!response.ok) return false;
       const body = await response.json().catch(() => null);
       return body?.ready ?? true;
@@ -1794,7 +1881,7 @@ export class HakoBackendClient {
   // --- Local auth (BFF cookies + bearer-capable responses) ---
 
   async register(id: string, password: string, extra?: Record<string, any>) {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/register'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/register'), {
       method: 'POST',
       headers: this.headers,
       // Extra fields first (#42 L1): a caller object can never override
@@ -1806,7 +1893,7 @@ export class HakoBackendClient {
   }
 
   async login(id: string, password: string) {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/login'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/login'), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ id, password })
@@ -1816,7 +1903,7 @@ export class HakoBackendClient {
   }
 
   async logout() {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/logout'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/logout'), {
       method: 'POST',
       headers: this.headers
     });
@@ -1834,7 +1921,7 @@ export class HakoBackendClient {
    * setIdentity (or your TokenSource) stays the app's job.
    */
   async refresh(refreshToken?: string) {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/refresh'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/refresh'), {
       method: 'POST',
       headers: this.headers,
       ...(refreshToken ? { body: JSON.stringify({ refresh_token: refreshToken }) } : {})
@@ -1849,11 +1936,11 @@ export class HakoBackendClient {
    * (credentials: 'include' / same-origin applies to later calls).
    */
   githubLoginUrl(): string {
-    return this.baseUrl('/api/auth/github/login');
+    return this.absUrl('/api/auth/github/login');
   }
 
   async me() {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/me'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/me'), {
       headers: this.headers
     });
     if (!response.ok) await throwForStatus(response, 'Failed to fetch profile');
@@ -1864,7 +1951,7 @@ export class HakoBackendClient {
    * present a fresh token from that provider. Explicit only — never
    * inferred from email. 409 when the identity is bound elsewhere. */
   async linkAccount(providerToken: string): Promise<{ success: boolean; linked: string; already: boolean }> {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/link'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/link'), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ token: providerToken })
@@ -1875,7 +1962,7 @@ export class HakoBackendClient {
 
   /** Remove one of the caller's provider links (#169). */
   async unlinkAccount(providerUid: string): Promise<{ success: boolean }> {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/unlink'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/unlink'), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ provider_uid: providerUid })
@@ -1886,7 +1973,7 @@ export class HakoBackendClient {
 
   /** List the caller's linked provider identities (#169). */
   async listLinks(): Promise<LinkRecord[]> {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/links'), { headers: this.headers });
+    const response = await this.fetchAuth(this.absUrl('/api/auth/links'), { headers: this.headers });
     if (!response.ok) await throwForStatus(response, 'Failed to list links');
     return response.json();
   }
@@ -1896,7 +1983,7 @@ export class HakoBackendClient {
    * app's mailer — never echoed, so verification can't self-attest);
    * admin/service callers receive the token for operator delivery. */
   async requestEmailVerification(uid?: string): Promise<ActionTokenIssuance> {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/verify-email/request'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/verify-email/request'), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify(uid ? { uid } : {})
@@ -1907,7 +1994,7 @@ export class HakoBackendClient {
 
   /** Confirm email verification with a delivered token (#170). */
   async confirmEmailVerification(token: string): Promise<{ success: boolean }> {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/verify-email/confirm'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/verify-email/confirm'), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ token })
@@ -1921,7 +2008,7 @@ export class HakoBackendClient {
    * callers' tokens are delivered via the server's configured webhook
    * and never appear here. */
   async requestPasswordReset(login: string): Promise<{ success: boolean; token?: string; exp?: number }> {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/password-reset/request'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/password-reset/request'), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ login })
@@ -1933,7 +2020,7 @@ export class HakoBackendClient {
   /** Complete a password reset with a delivered token (#170): sets the
    * new password and revokes all existing sessions. */
   async confirmPasswordReset(token: string, password: string): Promise<{ success: boolean }> {
-    const response = await this.fetchAuth(this.baseUrl('/api/auth/password-reset/confirm'), {
+    const response = await this.fetchAuth(this.absUrl('/api/auth/password-reset/confirm'), {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({ token, password })

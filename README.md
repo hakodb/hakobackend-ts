@@ -261,6 +261,26 @@ unchanged; storage defaults to localStorage and can be overridden with a
 including the one residual risk inherent to rotation (a tab dying
 between server rotation and local persist).
 
+### Multiple backends and databases
+
+One app can talk to several hakobackend instances (cross-application)
+and several databases per instance (cross-database), each with its own
+auth and policy. Name extra backends in env next to the main one —
+`NEXT_PUBLIC_DOSEN_BACKEND_URL` (Next) or `VITE_DOSEN_BACKEND_URL`
+(Vite) — then grab a full client handle by name:
+
+```ts
+const dosen = client.backend("dosen"); // cached; own identity + socket
+const snap = await dosen.getDoc(dosen.doc("peg_dosen", id));
+```
+
+`backend('main')` returns the client itself; constructing
+`new HakoBackendClient({ baseUrl })` directly works too. Within one
+backend, `collection(name, db)` / `doc(coll, id, db)` / `useDatabase(db)`
+select the database (`?db=`), with per-db policy enforced server-side.
+Bind a token source (or a `createLocalSessionManager`) per backend —
+session storage keys namespace automatically per backend.
+
 ## Auth actions and administration
 
 Account linking is explicit and performed while authenticated as the target
